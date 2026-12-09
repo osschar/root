@@ -162,18 +162,24 @@ void REveWindowPack::WriteJson(REveJson &j) const
 /// so the reader parses with nlohmann, which stays out of the header.
 
 struct REveWindowPack::JsonReader {
+   /// Packs nested deeper are refused, the main pack is at depth 1. The limit
+   /// bounds the recursion of reading, writing and streaming a client's layout.
+   static constexpr int kMaxDepth = 16;
+
    std::set<REveViewer *> fPlaced; ///< viewers placed so far, a viewer is shown once
 
-   void Read(REveWindowPack &p, const nlohmann::json &j);
+   void Read(REveWindowPack &p, const nlohmann::json &j, int depth);
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Read pack description into `p`, replacing its items.
+/// Read pack description into `p`, at nesting depth `depth`, replacing its items.
 /// Unknown viewers and viewers already placed are skipped, as are
-/// sub-packs that end up empty.
+/// sub-packs that end up empty. Throws REveException on a pack deeper than kMaxDepth.
 
-void REveWindowPack::JsonReader::Read(REveWindowPack &p, const nlohmann::json &j)
+void REveWindowPack::JsonReader::Read(REveWindowPack &p, const nlohmann::json &j, int depth)
 {
+   if (depth > kMaxDepth)
+      throw REveException("packs nested deeper than ") + std::to_string(kMaxDepth);
    p.fOrientation = j.value("Vertical", false) ? kVertical : kHorizontal;
    p.fItems.clear();
    for (auto &ji : j.at("Items")) {
@@ -181,7 +187,7 @@ void REveWindowPack::JsonReader::Read(REveWindowPack &p, const nlohmann::json &j
       item.fWeight = ji.value("Weight", 1.f);
       if (ji.contains("Pack")) {
          item.fPack = std::make_unique<REveWindowPack>(p.fManager, kHorizontal);
-         Read(*item.fPack, ji.at("Pack"));
+         Read(*item.fPack, ji.at("Pack"), depth + 1);
          if (item.fPack->IsEmpty())
             continue;
       } else {
@@ -248,9 +254,9 @@ void REveWindowManager::SetLayoutFromJson(const char *json)
    auto pack = std::make_unique<REveWindowPack>(this, REveWindowPack::kHorizontal);
    try {
       REveWindowPack::JsonReader reader;
-      reader.Read(*pack, nlohmann::json::parse(json));
-   } catch (nlohmann::json::exception &e) {
-      R__LOG_ERROR(REveLog()) << "REveWindowManager::SetLayoutFromJson " << e.what();
+      reader.Read(*pack, nlohmann::json::parse(json), 1);
+   } catch (std::exception &e) {
+      R__LOG_ERROR(REveLog()) << "REveWindowManager::SetLayoutFromJson " << e.what() << ", layout unchanged";
       return;
    }
    fMainPack = std::move(pack);
