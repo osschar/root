@@ -52,7 +52,7 @@ private:
 
    void LayoutChanged();
    bool RemoveViewerRecursively(REveViewer *v);
-   void WriteJson(nlohmann::json &j) const;
+   void WriteJson(REveJson &j) const;
    void ReadJson(const nlohmann::json &j, std::set<REveViewer *> &placed);
 
 public:
@@ -103,7 +103,7 @@ public:
 
    void SetLayoutFromJson(const char *json);
 
-   Int_t WriteCoreJson(nlohmann::json &j, Int_t rnr_offset) override;
+   Int_t WriteCoreJson(REveJson &j, Int_t rnr_offset) override;
 };
 
 } // namespace Experimental

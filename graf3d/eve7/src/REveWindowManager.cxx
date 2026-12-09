@@ -113,19 +113,19 @@ bool REveWindowPack::RemoveViewerRecursively(REveViewer *v)
 ////////////////////////////////////////////////////////////////////////////////
 /// Write pack description, including sub-packs.
 
-void REveWindowPack::WriteJson(nlohmann::json &j) const
+void REveWindowPack::WriteJson(REveJson &j) const
 {
    j["Vertical"] = IsVertical();
-   j["Items"] = nlohmann::json::array();
+   REveJson &items = j["Items"] = REveJson::array();
    for (auto &item : fItems) {
-      nlohmann::json ji;
+      // Built in place: a copy of each item would copy its whole subtree.
+      REveJson &ji = items.emplace_back(REveJson::object());
       ji["Weight"] = item.fWeight;
       if (item.fViewer) {
          ji["ViewerId"] = item.fViewer->GetElementId();
       } else {
          item.fPack->WriteJson(ji["Pack"]);
       }
-      j["Items"].push_back(ji);
    }
 }
 
@@ -220,7 +220,7 @@ void REveWindowManager::SetLayoutFromJson(const char *json)
 /// Stream the layout.
 /// Virtual from REveElement.
 
-Int_t REveWindowManager::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveWindowManager::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    fMainPack->WriteJson(j["Layout"]);
    j["UT_PostStream"] = "UT_WindowManagerUpdate";
