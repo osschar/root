@@ -325,8 +325,9 @@ sap.ui.define(['sap/ui/core/Component',
       {
          let wm = this.mgr.FindWindowManager();
          if (!wm || !this.localLayout) return;
-         let json = JSON.stringify(this.localLayout).replace(/"/g, '\\"');
-         this.mgr.SendMIR('SetLayoutFromJson("' + json + '")', wm.fElementId, "ROOT::Experimental::REveWindowManager");
+         // The outer stringify quotes the layout's JSON text as a string literal, escaping backslashes and quotes
+         let arg = JSON.stringify(JSON.stringify(this.localLayout));
+         this.mgr.SendMIR('SetLayoutFromJson(' + arg + ')', wm.fElementId, "ROOT::Experimental::REveWindowManager");
       },
 
       /** Splitter divider was moved: weights of the pack items follow the new sizes.

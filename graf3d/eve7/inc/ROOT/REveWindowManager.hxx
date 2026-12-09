@@ -100,7 +100,7 @@ public:
    void ResetLayout();
    void RemoveViewer(REveViewer *v);
 
-   void SetLayoutFromJson(const char *json);
+   void SetLayoutFromJson(const char *json); // MIR{}
 
    Int_t WriteCoreJson(REveJson &j, Int_t rnr_offset) override;
 };
