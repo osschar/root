@@ -60,6 +60,11 @@ void REveWindowPack::LayoutChanged()
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Create a new sub-pack with given orientation and append it to this pack.
+/// The layout owns the sub-pack. The returned pointer is valid until the next
+/// layout change that rebuilds the packs: SetLayoutFromJson(), which a client
+/// calls whenever a user moves a view or a divider, ResetLayout(), or the
+/// destruction of the last viewer in the sub-pack. The main pack from
+/// REveWindowManager::GetMainPack() stays valid.
 
 REveWindowPack *REveWindowPack::NewPack(EOrientation o, float weight)
 {
@@ -206,7 +211,9 @@ REveWindowManager::~REveWindowManager() {}
 
 void REveWindowManager::ResetLayout()
 {
-   fMainPack = std::make_unique<REveWindowPack>(this, REveWindowPack::kHorizontal);
+   // The main pack object is kept, so that a pointer from GetMainPack() stays valid.
+   fMainPack->fItems.clear();
+   fMainPack->fOrientation = REveWindowPack::kHorizontal;
    StampObjProps();
 }
 
