@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include <limits>
+#include <set>
 
 using namespace ROOT::Experimental;
 
@@ -157,28 +158,38 @@ void REveWindowPack::WriteJson(REveJson &j) const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Read pack description written by WriteJson(), replacing current items.
-/// Unknown viewers and viewers already in `placed` are skipped, as are
+/// Reader of a pack description written by WriteJson(). REveJson only writes,
+/// so the reader parses with nlohmann, which stays out of the header.
+
+struct REveWindowPack::JsonReader {
+   std::set<REveViewer *> fPlaced; ///< viewers placed so far, a viewer is shown once
+
+   void Read(REveWindowPack &p, const nlohmann::json &j);
+};
+
+////////////////////////////////////////////////////////////////////////////////
+/// Read pack description into `p`, replacing its items.
+/// Unknown viewers and viewers already placed are skipped, as are
 /// sub-packs that end up empty.
 
-void REveWindowPack::ReadJson(const nlohmann::json &j, std::set<REveViewer *> &placed)
+void REveWindowPack::JsonReader::Read(REveWindowPack &p, const nlohmann::json &j)
 {
-   fOrientation = j.value("Vertical", false) ? kVertical : kHorizontal;
-   fItems.clear();
+   p.fOrientation = j.value("Vertical", false) ? kVertical : kHorizontal;
+   p.fItems.clear();
    for (auto &ji : j.at("Items")) {
       Item item;
       item.fWeight = ji.value("Weight", 1.f);
       if (ji.contains("Pack")) {
-         item.fPack = std::make_unique<REveWindowPack>(fManager, kHorizontal);
-         item.fPack->ReadJson(ji["Pack"], placed);
+         item.fPack = std::make_unique<REveWindowPack>(p.fManager, kHorizontal);
+         Read(*item.fPack, ji.at("Pack"));
          if (item.fPack->IsEmpty())
             continue;
       } else {
          item.fViewer = dynamic_cast<REveViewer *>(gEve->FindElementById(ji.at("ViewerId").get<ElementId_t>()));
-         if (!item.fViewer || !placed.insert(item.fViewer).second)
+         if (!item.fViewer || !fPlaced.insert(item.fViewer).second)
             continue;
       }
-      fItems.push_back(std::move(item));
+      p.fItems.push_back(std::move(item));
    }
 }
 
@@ -236,8 +247,8 @@ void REveWindowManager::SetLayoutFromJson(const char *json)
 {
    auto pack = std::make_unique<REveWindowPack>(this, REveWindowPack::kHorizontal);
    try {
-      std::set<REveViewer *> placed;
-      pack->ReadJson(nlohmann::json::parse(json), placed);
+      REveWindowPack::JsonReader reader;
+      reader.Read(*pack, nlohmann::json::parse(json));
    } catch (nlohmann::json::exception &e) {
       R__LOG_ERROR(REveLog()) << "REveWindowManager::SetLayoutFromJson " << e.what();
       return;

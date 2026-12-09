@@ -1063,7 +1063,7 @@ void REveManager::WindowData(unsigned connid, const std::string &arg)
    else if (arg.compare(0, 13, "NEWWINDOWURL:") == 0) {
       // URL for an additional browser window of this client, e.g. a viewer
       // dropped outside of the browser window; it carries a new connection key
-      nlohmann::json msg = {};
+      REveJson msg = REveJson::object();
       msg["content"] = "NewWindowUrl";
       msg["tag"] = arg.substr(13);
       if (fHttpPublic)

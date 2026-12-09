@@ -15,7 +15,6 @@
 #include <ROOT/REveElement.hxx>
 
 #include <memory>
-#include <set>
 #include <vector>
 
 namespace ROOT {
@@ -53,7 +52,7 @@ private:
    void LayoutChanged();
    bool RemoveViewerRecursively(REveViewer *v, bool prune);
    void WriteJson(REveJson &j) const;
-   void ReadJson(const nlohmann::json &j, std::set<REveViewer *> &placed);
+   struct JsonReader; // reads a layout, in REveWindowManager.cxx, keeping its parser out of this header
 
 public:
    REveWindowPack(REveWindowManager *m, EOrientation o) : fManager(m), fOrientation(o) {}
