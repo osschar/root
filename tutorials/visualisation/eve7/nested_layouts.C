@@ -25,7 +25,7 @@ namespace REX = ROOT::Experimental;
 REX::REveManager *eveMng = nullptr;
 
 // viewers, in order: 3D, RPhi, RhoZ, Front, Side, Top
-std::vector<REX::REveViewer *> views;
+std::vector<REX::REveViewer *> gViews;
 
 //==============================================================================
 // Content
@@ -100,7 +100,7 @@ void gridLayout(REX::REveWindowPack *main)
    for (int r = 0; r < 2; ++r) {
       auto row = main->NewHorizontalPack();
       for (int c = 0; c < 3; ++c)
-         row->AddViewer(views[3 * r + c]);
+         row->AddViewer(gViews[3 * r + c]);
    }
 }
 
@@ -117,16 +117,16 @@ void gridLayout(REX::REveWindowPack *main)
 void spiralLayout(REX::REveWindowPack *main)
 {
    auto pack = main; // horizontal
-   for (size_t i = 0; i < views.size(); ++i) {
-      bool last = (i == views.size() - 1);
-      pack->AddViewer(views[i]);
-      if (!last && i < views.size() - 2)
+   for (size_t i = 0; i < gViews.size(); ++i) {
+      bool last = (i == gViews.size() - 1);
+      pack->AddViewer(gViews[i]);
+      if (!last && i < gViews.size() - 2)
          pack = pack->IsVertical() ? pack->NewHorizontalPack() : pack->NewVerticalPack();
    }
 }
 
 // Large 3D view on top, below it projections in a column next to a
-// row of orthographic views.
+// row of orthographic gViews.
 //
 //   +-----------------------+
 //   |          3D           |
@@ -138,14 +138,14 @@ void spiralLayout(REX::REveWindowPack *main)
 void dashboardLayout(REX::REveWindowPack *main)
 {
    main->SetVertical();
-   main->AddViewer(views[0], 2);
+   main->AddViewer(gViews[0], 2);
    auto bottom = main->NewHorizontalPack(1);
    auto proj = bottom->NewVerticalPack(1);
-   proj->AddViewer(views[1]);
-   proj->AddViewer(views[2]);
+   proj->AddViewer(gViews[1]);
+   proj->AddViewer(gViews[2]);
    auto ortho = bottom->NewHorizontalPack(3);
    for (int i = 3; i < 6; ++i)
-      ortho->AddViewer(views[i]);
+      ortho->AddViewer(gViews[i]);
 }
 
 // Three columns with different splits.
@@ -159,13 +159,13 @@ void dashboardLayout(REX::REveWindowPack *main)
 //   +------+------+------+
 void columnsLayout(REX::REveWindowPack *main)
 {
-   main->AddViewer(views[0], 1.5);
+   main->AddViewer(gViews[0], 1.5);
    auto c1 = main->NewVerticalPack();
-   c1->AddViewer(views[1]);
-   c1->AddViewer(views[2]);
+   c1->AddViewer(gViews[1]);
+   c1->AddViewer(gViews[2]);
    auto c2 = main->NewVerticalPack();
    for (int i = 3; i < 6; ++i)
-      c2->AddViewer(views[i]);
+      c2->AddViewer(gViews[i]);
 }
 
 std::vector<std::pair<std::string, void (*)(REX::REveWindowPack *)>> layouts = {
@@ -201,12 +201,12 @@ void nested_layouts(const char *layout = "dashboard")
    eveMng->GetGlobalScene()->AddElement(makeFrame(50, 100, kBlue));
    eveMng->GetEventScene()->AddElement(makePoints(150, 45, kRed));
 
-   views.push_back(eveMng->GetDefaultViewer());
-   views.push_back(makeProjectedView("RPhi", REX::REveProjection::kPT_RPhi));
-   views.push_back(makeProjectedView("RhoZ", REX::REveProjection::kPT_RhoZ));
-   views.push_back(makeView("Front", REX::REveCamera::kCameraOrthoXOY));
-   views.push_back(makeView("Side", REX::REveCamera::kCameraOrthoZOY));
-   views.push_back(makeView("Top", REX::REveCamera::kCameraOrthoZOX));
+   gViews.push_back(eveMng->GetDefaultViewer());
+   gViews.push_back(makeProjectedView("RPhi", REX::REveProjection::kPT_RPhi));
+   gViews.push_back(makeProjectedView("RhoZ", REX::REveProjection::kPT_RhoZ));
+   gViews.push_back(makeView("Front", REX::REveCamera::kCameraOrthoXOY));
+   gViews.push_back(makeView("Side", REX::REveCamera::kCameraOrthoZOY));
+   gViews.push_back(makeView("Top", REX::REveCamera::kCameraOrthoZOX));
 
    size_t idx = 0;
    while (idx < layouts.size() && layouts[idx].first != layout)
