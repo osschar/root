@@ -184,7 +184,10 @@ void REveWindowPack::JsonReader::Read(REveWindowPack &p, const nlohmann::json &j
    p.fItems.clear();
    for (auto &ji : j.at("Items")) {
       Item item;
-      item.fWeight = ji.value("Weight", 1.f);
+      // A missing weight, one that is not a number, such as the null that REveJson
+      // writes for infinity, and one that is not finite or not above 0 are read as 1.
+      auto w = ji.find("Weight");
+      item.fWeight = (w != ji.end() && w->is_number()) ? ValidWeight(w->get<double>()) : 1;
       if (ji.contains("Pack")) {
          item.fPack = std::make_unique<REveWindowPack>(p.fManager, kHorizontal);
          Read(*item.fPack, ji.at("Pack"), depth + 1);
