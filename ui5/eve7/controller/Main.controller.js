@@ -285,6 +285,8 @@ sap.ui.define(['sap/ui/core/Component',
       /** Recreate splitters in the main area, right of the summary view. Viewer views are reused. */
       rebuildLayout: function()
       {
+         // MainMini, the controller of a single-view window, inherits the layout callbacks but has no layout
+         if (!this.layoutSplitters) return;
          let areas = this.primarySplitter.getContentAreas();
          for (let i = areas.length - 1; i > 0; --i)
             this.primarySplitter.removeContentArea(areas[i]);
