@@ -251,15 +251,17 @@ void REveWindowManager::RemoveViewer(REveViewer *v)
 
 void REveWindowManager::SetLayoutFromJson(const char *json)
 {
-   auto pack = std::make_unique<REveWindowPack>(this, REveWindowPack::kHorizontal);
+   REveWindowPack pack(this, REveWindowPack::kHorizontal);
    try {
       REveWindowPack::JsonReader reader;
-      reader.Read(*pack, nlohmann::json::parse(json), 1);
+      reader.Read(pack, nlohmann::json::parse(json), 1);
    } catch (std::exception &e) {
       R__LOG_ERROR(REveLog()) << "REveWindowManager::SetLayoutFromJson " << e.what() << ", layout unchanged";
       return;
    }
-   fMainPack = std::move(pack);
+   // The main pack object is kept, so that a pointer from GetMainPack() stays valid.
+   fMainPack->fOrientation = pack.fOrientation;
+   fMainPack->fItems = std::move(pack.fItems);
    StampObjProps();
 }
 
