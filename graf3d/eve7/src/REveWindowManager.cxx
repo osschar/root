@@ -16,7 +16,24 @@
 
 #include <nlohmann/json.hpp>
 
+#include <limits>
+
 using namespace ROOT::Experimental;
+
+namespace {
+
+/// A weight that a splitter can use: a finite number above 0, else 1.
+float ValidWeight(double w)
+{
+   if (w > 0 && w <= std::numeric_limits<float>::max()) {
+      float f = w;
+      if (f > 0)
+         return f;
+   }
+   return 1;
+}
+
+} // namespace
 
 /** \class REveWindowPack
 \ingroup REve
@@ -48,7 +65,7 @@ REveWindowPack *REveWindowPack::NewPack(EOrientation o, float weight)
 {
    Item item;
    item.fPack = std::make_unique<REveWindowPack>(fManager, o);
-   item.fWeight = weight;
+   item.fWeight = ValidWeight(weight);
    fItems.push_back(std::move(item));
    LayoutChanged();
    return fItems.back().fPack.get();
@@ -65,11 +82,12 @@ void REveWindowPack::AddViewer(REveViewer *v, float weight)
    if (!v)
       throw eh + "viewer is null.";
 
-   fManager->GetMainPack()->RemoveViewerRecursively(v);
+   // No pruning: the caller may fill a pack that the move leaves empty.
+   fManager->GetMainPack()->RemoveViewerRecursively(v, false);
 
    Item item;
    item.fViewer = v;
-   item.fWeight = weight;
+   item.fWeight = ValidWeight(weight);
    fItems.push_back(std::move(item));
    LayoutChanged();
 }
@@ -96,16 +114,20 @@ void REveWindowPack::Clear()
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Remove viewer from this pack and its sub-packs. Returns true if found.
+/// With `prune`, a sub-pack that the removal leaves empty is removed too.
 
-bool REveWindowPack::RemoveViewerRecursively(REveViewer *v)
+bool REveWindowPack::RemoveViewerRecursively(REveViewer *v, bool prune)
 {
    for (auto i = fItems.begin(); i != fItems.end(); ++i) {
       if (i->fViewer == v) {
          fItems.erase(i);
          return true;
       }
-      if (i->fPack && i->fPack->RemoveViewerRecursively(v))
+      if (i->fPack && i->fPack->RemoveViewerRecursively(v, prune)) {
+         if (prune && i->fPack->IsEmpty())
+            fItems.erase(i);
          return true;
+      }
    }
    return false;
 }
@@ -189,11 +211,12 @@ void REveWindowManager::ResetLayout()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Remove viewer from the layout. Called from viewer destructor.
+/// Remove viewer from the layout, and the sub-packs that the removal leaves empty.
+/// Called from viewer destructor.
 
 void REveWindowManager::RemoveViewer(REveViewer *v)
 {
-   if (fMainPack->RemoveViewerRecursively(v))
+   if (fMainPack->RemoveViewerRecursively(v, true))
       StampObjProps();
 }
 

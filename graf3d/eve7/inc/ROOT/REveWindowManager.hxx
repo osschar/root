@@ -51,7 +51,7 @@ private:
    std::vector<Item> fItems;             //!
 
    void LayoutChanged();
-   bool RemoveViewerRecursively(REveViewer *v);
+   bool RemoveViewerRecursively(REveViewer *v, bool prune);
    void WriteJson(REveJson &j) const;
    void ReadJson(const nlohmann::json &j, std::set<REveViewer *> &placed);
 
