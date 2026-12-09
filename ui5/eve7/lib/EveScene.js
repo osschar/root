@@ -35,8 +35,10 @@ sap.ui.define(['rootui5/eve7/lib/EveManager', 'rootui5/eve7/lib/ElementMaker'], 
          this.mgr.RegisterSceneReceiver(this.id, this);
       }
 
-      //=======================================================================      // Render object creation / management
-      //=======================================================================
+      //==============================================================================
+      // Render object creation / management
+      //==============================================================================
+
       /** Make the drawing of `elem` through the maker class registered for
         * its rnr_func. An rnr_func without a class is logged as an error and
         * the element is not drawn. The drawing keeps its maker in `maker`, and
@@ -244,7 +246,8 @@ sap.ui.define(['rootui5/eve7/lib/EveManager', 'rootui5/eve7/lib/ElementMaker'], 
                this.buildSubtree(c, node);
       }
 
-      //=======================================================================
+      //==============================================================================
+
       /** Build the scene's element tree under the scene container. */
       redrawScene()
       {
@@ -290,8 +293,10 @@ sap.ui.define(['rootui5/eve7/lib/EveManager', 'rootui5/eve7/lib/ElementMaker'], 
          if (node && node !== obj3d) this.nodeSetChildrenVisible(node, el.fRnrChildren);
       }
 
-      //=======================================================================      // Scene changes processing
-      //=======================================================================
+      //==============================================================================
+      // Scene changes processing
+      //==============================================================================
+
       endChanges()
       {
          // Recompute the scene box after content changes, not after moves: the
@@ -506,8 +511,10 @@ sap.ui.define(['rootui5/eve7/lib/EveManager', 'rootui5/eve7/lib/ElementMaker'], 
          }
       }
 
-      //=======================================================================      // Selection handling
-      //=======================================================================
+      //==============================================================================
+      // Selection handling
+      //==============================================================================
+
       sanitizeIndex(index)
       {
          if (Array.isArray(index))    return index.length > 0 ? index : undefined;
@@ -631,11 +638,6 @@ sap.ui.define(['rootui5/eve7/lib/EveManager', 'rootui5/eve7/lib/ElementMaker'], 
             // takes an Int32Array as it is.
             if (res.instance_sec_idcs && !(res.instance_sec_idcs instanceof Int32Array))
                res.instance_sec_idcs = Int32Array.from(res.instance_sec_idcs);
-            // RenderCore outlines only objects with a parent. Meshes made for the selected
-            // parts, e.g. digits of a box set, are not in the scene tree: give them the
-            // parent of the element's object.
-            for (let g of res.geom)
-               if (g && !g._parent) g._parent = obj3d._parent;
          } else {
             res.geom.push(obj3d);
          }
