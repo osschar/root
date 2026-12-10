@@ -178,9 +178,6 @@ target_sources(ROOTEve
     inc/LinkDef.h
   )
 
-# REveWindowManager.cxx includes nlohmann, which stays out of the REve headers.
-target_link_libraries(ROOTEve PRIVATE nlohmann_json::nlohmann_json)
-
 # REveJson writes floats and doubles with std::to_chars where the standard
 # library has it for them: GCC 11 and later, libc++ for macOS 13.3 and later.
 CHECK_CXX_SOURCE_COMPILES("#include <charconv>

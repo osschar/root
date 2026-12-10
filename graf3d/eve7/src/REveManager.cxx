@@ -185,8 +185,7 @@ REveManager::REveManager()
    fCameras->IncDenyDestroy();
    fWorld->AddElement(fCameras);
 
-   // Window manager must stay the last child of the world, the client
-   // accesses the other world children by index.
+   // The client finds the window manager by class.
    fWindowManager = new REveWindowManager("WindowManager", "Layout of viewers");
    fWindowManager->IncDenyDestroy();
    fWorld->AddElement(fWindowManager);

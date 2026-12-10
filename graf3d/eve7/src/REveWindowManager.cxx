@@ -14,10 +14,9 @@
 #include <ROOT/REveViewer.hxx>
 #include <ROOT/RLogger.hxx>
 
-#include <nlohmann/json.hpp>
-
+#include <algorithm>
+#include <iterator>
 #include <limits>
-#include <set>
 
 using namespace ROOT::Experimental;
 
@@ -34,192 +33,488 @@ float ValidWeight(double w)
    return 1;
 }
 
-} // namespace
-
-/** \class REveWindowPack
-\ingroup REve
-Container of viewers and sub-packs, arranged horizontally or vertically.
-Each item has a weight that determines its relative size in the pack.
-
-Example:
-~~~ {.cpp}
-   auto pack = eveMng->GetWindowManager()->GetMainPack();  // horizontal
-   pack->AddViewer(view3D, 2);
-   auto column = pack->NewVerticalPack(1);
-   column->AddViewer(rphiView);
-   column->AddViewer(rhoZView);
-~~~
-*/
-
-////////////////////////////////////////////////////////////////////////////////
-/// Notify clients that the layout has changed.
-
-void REveWindowPack::LayoutChanged()
+/// Packs from `el` up, `el` included: 1 for a layout.
+int Depth(REveElement *el)
 {
-   fManager->StampObjProps();
+   int d = 0;
+   for (; el; el = el->GetMother())
+      d += dynamic_cast<REveWindowPack *>(el) != nullptr;
+   return d;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-/// Create a new sub-pack with given orientation and append it to this pack.
-/// The layout owns the sub-pack. The returned pointer is valid until the next
-/// layout change that rebuilds the packs: SetLayoutFromJson(), which a client
-/// calls whenever a user moves a view or a divider, ResetLayout(), or the
-/// destruction of the last viewer in the sub-pack. The main pack from
-/// REveWindowManager::GetMainPack() stays valid.
-
-REveWindowPack *REveWindowPack::NewPack(EOrientation o, float weight)
+/// Levels of packs in the subtree of pack `p`, `p` included; 0 for none.
+int Height(REveWindowPack *p)
 {
-   Item item;
-   item.fPack = std::make_unique<REveWindowPack>(fManager, o);
-   item.fWeight = ValidWeight(weight);
-   fItems.push_back(std::move(item));
-   LayoutChanged();
-   return fItems.back().fPack.get();
+   int h = 0;
+   if (p)
+      for (auto c : p->RefChildren())
+         h = std::max(h, Height(static_cast<REveWindowSlot *>(c)->GetPack()));
+   return p ? h + 1 : 0;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-/// Append viewer to this pack. A viewer can be shown only once, so it is
-/// removed from its previous position in the layout, if any.
-
-void REveWindowPack::AddViewer(REveViewer *v, float weight)
+/// The layout that `el` belongs to: the child of the window manager it descends from.
+REveWindowPack *LayoutOf(REveElement *el)
 {
-   static const REveException eh("REveWindowPack::AddViewer ");
-
-   if (!v)
-      throw eh + "viewer is null.";
-
-   // No pruning: the caller may fill a pack that the move leaves empty.
-   fManager->GetMainPack()->RemoveViewerRecursively(v, false);
-
-   Item item;
-   item.fViewer = v;
-   item.fWeight = ValidWeight(weight);
-   fItems.push_back(std::move(item));
-   LayoutChanged();
+   while (el && el->GetMother() && !dynamic_cast<REveWindowManager *>(el->GetMother()))
+      el = el->GetMother();
+   return el && el->GetMother() ? dynamic_cast<REveWindowPack *>(el) : nullptr;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-/// Set orientation of the pack.
-
-void REveWindowPack::SetOrientation(EOrientation o)
+/// True if `el` is `anc` or descends from it.
+bool IsInside(REveElement *el, REveElement *anc)
 {
-   if (o == fOrientation)
-      return;
-   fOrientation = o;
-   LayoutChanged();
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Remove all items from the pack.
-
-void REveWindowPack::Clear()
-{
-   fItems.clear();
-   LayoutChanged();
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Remove viewer from this pack and its sub-packs. Returns true if found.
-/// With `prune`, a sub-pack that the removal leaves empty is removed too.
-
-bool REveWindowPack::RemoveViewerRecursively(REveViewer *v, bool prune)
-{
-   for (auto i = fItems.begin(); i != fItems.end(); ++i) {
-      if (i->fViewer == v) {
-         fItems.erase(i);
+   for (; el; el = el->GetMother())
+      if (el == anc)
          return true;
-      }
-      if (i->fPack && i->fPack->RemoveViewerRecursively(v, prune)) {
-         if (prune && i->fPack->IsEmpty())
-            fItems.erase(i);
-         return true;
-      }
-   }
    return false;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-/// Write pack description, including sub-packs.
-
-void REveWindowPack::WriteJson(REveJson &j) const
+/// Calls `f` for every slot under `el`. `f` must not change the tree.
+template <class F>
+void ForEachSlot(REveElement *el, F f)
 {
-   j["Vertical"] = IsVertical();
-   REveJson &items = j["Items"] = REveJson::array();
-   for (auto &item : fItems) {
-      // Built in place: a copy of each item would copy its whole subtree.
-      REveJson &ji = items.emplace_back(REveJson::object());
-      ji["Weight"] = item.fWeight;
-      if (item.fViewer) {
-         ji["ViewerId"] = item.fViewer->GetElementId();
-      } else {
-         item.fPack->WriteJson(ji["Pack"]);
-      }
+   for (auto c : el->RefChildren()) {
+      if (auto s = dynamic_cast<REveWindowSlot *>(c))
+         f(s);
+      ForEachSlot(c, f);
    }
 }
 
-////////////////////////////////////////////////////////////////////////////////
-/// Reader of a pack description written by WriteJson(). REveJson only writes,
-/// so the reader parses with nlohmann, which stays out of the header.
-
-struct REveWindowPack::JsonReader {
-   /// Packs nested deeper are refused, the main pack is at depth 1. The limit
-   /// bounds the recursion of reading, writing and streaming a client's layout.
-   static constexpr int kMaxDepth = 16;
-
-   std::set<REveViewer *> fPlaced; ///< viewers placed so far, a viewer is shown once
-
-   void Read(REveWindowPack &p, const nlohmann::json &j, int depth);
-};
-
-////////////////////////////////////////////////////////////////////////////////
-/// Read pack description into `p`, at nesting depth `depth`, replacing its items.
-/// Unknown viewers and viewers already placed are skipped, as are
-/// sub-packs that end up empty. Throws REveException on a pack deeper than kMaxDepth.
-
-void REveWindowPack::JsonReader::Read(REveWindowPack &p, const nlohmann::json &j, int depth)
+/// A viewer can be shown if it is in the viewer list.
+bool CanShow(REveViewer *v)
 {
-   if (depth > kMaxDepth)
-      throw REveException("packs nested deeper than ") + std::to_string(kMaxDepth);
-   p.fOrientation = j.value("Vertical", false) ? kVertical : kHorizontal;
-   p.fItems.clear();
-   for (auto &ji : j.at("Items")) {
-      Item item;
-      // A missing weight, one that is not a number, such as the null that REveJson
-      // writes for infinity, and one that is not finite or not above 0 are read as 1.
-      auto w = ji.find("Weight");
-      item.fWeight = (w != ji.end() && w->is_number()) ? ValidWeight(w->get<double>()) : 1;
-      if (ji.contains("Pack")) {
-         item.fPack = std::make_unique<REveWindowPack>(p.fManager, kHorizontal);
-         Read(*item.fPack, ji.at("Pack"), depth + 1);
-         if (item.fPack->IsEmpty())
-            continue;
-      } else {
-         item.fViewer = dynamic_cast<REveViewer *>(gEve->FindElementById(ji.at("ViewerId").get<ElementId_t>()));
-         if (!item.fViewer || !fPlaced.insert(item.fViewer).second)
-            continue;
-      }
-      p.fItems.push_back(std::move(item));
+   return v && v->GetMother() == gEve->GetViewers();
+}
+
+} // namespace
+
+/** \class REveWindowSlot
+\ingroup REve
+Entry of an REveWindowPack. A slot has a weight, its share of the pack, and
+one content: empty, a viewer, or a sub-pack, which is the slot's child element.
+The slot shows the viewer, it does not own it; viewers stay in the viewer list.
+A slot stays in place through edits, only its content changes, so its element
+id stays valid.
+*/
+
+////////////////////////////////////////////////////////////////////////////////
+/// Constructor, used by REveWindowPack.
+
+REveWindowSlot::REveWindowSlot(float weight) : REveElement("Slot"), fWeight(ValidWeight(weight)) {}
+
+////////////////////////////////////////////////////////////////////////////////
+/// The sub-pack shown in this slot, or nullptr.
+
+REveWindowPack *REveWindowSlot::GetPack() const
+{
+   return fChildren.empty() ? nullptr : static_cast<REveWindowPack *>(fChildren.front());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Empty the slot without stamping it: drop the viewer, destroy the sub-pack.
+
+void REveWindowSlot::DropContent()
+{
+   fViewer = nullptr;
+   if (auto p = GetPack())
+      p->Destroy();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// A copy of this slot and its content with the given weight, not yet in the
+/// element tree. A sub-pack is copied.
+
+REveWindowSlot *REveWindowSlot::Copy(float weight) const
+{
+   auto s = new REveWindowSlot(weight);
+   s->fViewer = fViewer;
+   if (auto p = GetPack())
+      s->AddElement(p->Copy(p->GetName()));
+   return s;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// The content changed: forget the swap partner and stamp.
+
+void REveWindowSlot::ContentChanged()
+{
+   fSwapPartner = 0;
+   StampCoreJson();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Set the weight, the slot's share of its pack. A weight that is not finite
+/// or not above 0 is set as 1.
+
+void REveWindowSlot::SetWeight(float w)
+{
+   if (REveWindowManager::EditRefused("REveWindowSlot::SetWeight"))
+      return;
+   w = ValidWeight(w);
+   if (w == fWeight)
+      return;
+   fWeight = w;
+   StampCoreJson();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Show viewer `v` in this slot, replacing the content; nullptr empties the slot.
+/// A viewer is shown once per layout, so another slot of the layout that shows
+/// `v` is emptied. The viewer must be in the viewer list.
+
+void REveWindowSlot::SetViewer(REveViewer *v)
+{
+   if (REveWindowManager::EditRefused("REveWindowSlot::SetViewer"))
+      return;
+   if (!v) {
+      ClearContent();
+      return;
    }
+   if (!CanShow(v)) {
+      R__LOG_ERROR(REveLog()) << "REveWindowSlot::SetViewer viewer '" << v->GetName() << "' is not in the viewer list";
+      return;
+   }
+   if (v == fViewer)
+      return;
+
+   DropContent();
+   if (auto layout = LayoutOf(this)) {
+      ForEachSlot(layout, [v](REveWindowSlot *s) {
+         if (s->fViewer == v) {
+            s->fViewer = nullptr;
+            s->ContentChanged();
+         }
+      });
+   }
+   fViewer = v;
+   ContentChanged();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Show the viewer with element id `id`, see SetViewer(); 0 empties the slot.
+
+void REveWindowSlot::SetViewerById(unsigned int id)
+{
+   if (REveWindowManager::EditRefused("REveWindowSlot::SetViewerById"))
+      return;
+   if (id == 0) {
+      ClearContent();
+      return;
+   }
+   auto v = dynamic_cast<REveViewer *>(gEve->FindElementById(id));
+   if (!v) {
+      R__LOG_ERROR(REveLog()) << "REveWindowSlot::SetViewerById no viewer with id " << id;
+      return;
+   }
+   SetViewer(v);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Empty the slot. A sub-pack is destroyed, a viewer stays in the viewer list.
+
+void REveWindowSlot::ClearContent()
+{
+   if (REveWindowManager::EditRefused("REveWindowSlot::ClearContent"))
+      return;
+   if (IsEmpty())
+      return;
+   DropContent();
+   ContentChanged();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Split the slot: a new sub-pack becomes its content. The slot's content
+/// moves into the sub-pack's first slot, and an empty second slot is added.
+/// A sub-pack in the slot is copied there, with new element ids. Returns the
+/// new sub-pack, or nullptr when packs would be nested deeper than
+/// REveWindowManager::kMaxDepth.
+
+REveWindowPack *REveWindowSlot::MakePack(bool vertical)
+{
+   if (REveWindowManager::EditRefused("REveWindowSlot::MakePack"))
+      return nullptr;
+   return Split(vertical, false);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// MakePack(), with the slot's content in the second slot of the sub-pack
+/// when `contentSecond`.
+
+REveWindowPack *REveWindowSlot::Split(bool vertical, bool contentSecond)
+{
+   auto pack = dynamic_cast<REveWindowPack *>(GetMother());
+   if (!pack) {
+      R__LOG_ERROR(REveLog()) << "REveWindowSlot::MakePack the slot is not in a pack";
+      return nullptr;
+   }
+   auto old = GetPack();
+   if (Depth(pack) + 1 + Height(old) > REveWindowManager::kMaxDepth) {
+      R__LOG_ERROR(REveLog()) << "REveWindowSlot::MakePack packs would be nested deeper than "
+                              << REveWindowManager::kMaxDepth;
+      return nullptr;
+   }
+
+   auto sub = new REveWindowPack("Pack", vertical);
+   auto first = sub->AddSlot(1), second = sub->AddSlot(1);
+   auto dest = contentSecond ? second : first;
+   dest->fViewer = fViewer;
+   if (old)
+      dest->AddElement(old->Copy(old->GetName()));
+   DropContent();
+   AddElement(sub);
+   ContentChanged();
+   return sub;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Exchange the contents of this slot and the slot with element id `slotId`.
+/// Both slots must be in the same layout, and neither inside the other's
+/// sub-pack. Both slots are stamped with kCBSwap and name each other in their
+/// core JSON, so that the clients move the existing views. A sub-pack is
+/// copied into the other slot, with new element ids.
+
+void REveWindowSlot::SwapContentWith(unsigned int slotId)
+{
+   static const char *eh = "REveWindowSlot::SwapContentWith ";
+
+   if (REveWindowManager::EditRefused("REveWindowSlot::SwapContentWith"))
+      return;
+   auto other = dynamic_cast<REveWindowSlot *>(gEve->FindElementById(slotId));
+   if (!other) {
+      R__LOG_ERROR(REveLog()) << eh << "no slot with id " << slotId;
+      return;
+   }
+   if (other == this)
+      return;
+   auto layout = LayoutOf(this);
+   if (!layout || layout != LayoutOf(other)) {
+      R__LOG_ERROR(REveLog()) << eh << "the slots are not in the same layout";
+      return;
+   }
+   if (IsInside(other, this) || IsInside(this, other)) {
+      R__LOG_ERROR(REveLog()) << eh << "one slot is inside the other";
+      return;
+   }
+   auto mine = GetPack(), theirs = other->GetPack();
+   if (Depth(this) + Height(theirs) > REveWindowManager::kMaxDepth ||
+       Depth(other) + Height(mine) > REveWindowManager::kMaxDepth) {
+      R__LOG_ERROR(REveLog()) << eh << "packs would be nested deeper than " << REveWindowManager::kMaxDepth;
+      return;
+   }
+
+   auto my_viewer = fViewer, their_viewer = other->fViewer;
+   auto my_copy = mine ? mine->Copy(mine->GetName()) : nullptr;
+   auto their_copy = theirs ? theirs->Copy(theirs->GetName()) : nullptr;
+   DropContent();
+   other->DropContent();
+   fViewer = their_viewer;
+   other->fViewer = my_viewer;
+   if (their_copy)
+      AddElement(their_copy);
+   if (my_copy)
+      other->AddElement(my_copy);
+
+   fSwapPartner = other->GetElementId();
+   other->fSwapPartner = GetElementId();
+   AddStamp(kCBSwap | kCBCoreJson);
+   other->AddStamp(kCBSwap | kCBCoreJson);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Show the viewer with element id `viewerId` beside this slot, before it (left
+/// or top) or after it. When the slot's pack has the orientation `vertical`, a
+/// new slot is inserted next to this one and the two share this slot's weight;
+/// otherwise this slot is split, see MakePack(). The slot that showed the
+/// viewer in this layout is emptied and stays.
+
+void REveWindowSlot::Dock(unsigned int viewerId, bool vertical, bool before)
+{
+   if (REveWindowManager::EditRefused("REveWindowSlot::Dock"))
+      return;
+   auto v = dynamic_cast<REveViewer *>(gEve->FindElementById(viewerId));
+   auto pack = dynamic_cast<REveWindowPack *>(GetMother());
+   if (!CanShow(v) || !pack) {
+      R__LOG_ERROR(REveLog()) << "REveWindowSlot::Dock no viewer with id " << viewerId
+                              << " in the viewer list, or the slot is not in a pack";
+      return;
+   }
+   REveWindowSlot *dest;
+   if (pack->fVertical == vertical) {
+      fWeight /= 2;
+      StampCoreJson();
+      dest = new REveWindowSlot(fWeight);
+      auto next = std::next(std::find(pack->RefChildren().begin(), pack->RefChildren().end(), this));
+      pack->InsertElement(dest, before ? this : (next == pack->RefChildren().end() ? nullptr : *next));
+   } else {
+      auto sub = Split(vertical, before);
+      if (!sub)
+         return;
+      dest = sub->GetSlot(before ? 0 : 1);
+   }
+   dest->SetViewer(v);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Make a viewer with the view creator named `creator`, see
+/// REveWindowManager::AddViewCreator(), and show it in this slot. The viewer
+/// goes into the viewer list unless the creator put it there. When another
+/// viewer has its name, a number is appended.
+
+void REveWindowSlot::NewView(const char *creator)
+{
+   if (REveWindowManager::EditRefused("REveWindowSlot::NewView"))
+      return;
+   auto &creators = gEve->GetWindowManager()->fViewCreators;
+   auto c = creators.find(creator ? creator : "");
+   REveViewer *v = c != creators.end() ? c->second() : nullptr;
+   if (!v) {
+      R__LOG_ERROR(REveLog()) << "REveWindowSlot::NewView no view creator '" << (creator ? creator : "")
+                              << "', or it made no viewer";
+      return;
+   }
+   auto viewers = gEve->GetViewers();
+   if (!v->GetMother())
+      viewers->AddElement(v);
+   const std::string name = v->GetName();
+   for (int i = 2; v->GetMother() == viewers && viewers->FindChild(v->GetName()) != v; ++i)
+      v->SetName(name + " " + std::to_string(i));
+   SetViewer(v);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// A slot takes one sub-pack, when it shows nothing.
+
+Bool_t REveWindowSlot::AcceptElement(REveElement *el)
+{
+   return dynamic_cast<REveWindowPack *>(el) && IsEmpty() && REveElement::AcceptElement(el);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Write the weight, the shown viewer's id (0 for none), and the swap partner.
+/// Virtual from REveElement.
+
+Int_t REveWindowSlot::WriteCoreJson(REveJson &j, Int_t rnr_offset)
+{
+   j["fWeight"] = fWeight;
+   j["fViewerId"] = fViewer ? fViewer->GetElementId() : 0u;
+   j["fSwapPartner"] = fSwapPartner;
+   return REveElement::WriteCoreJson(j, rnr_offset);
+}
+
+/** \class REveWindowPack
+\ingroup REve
+Slots, REveWindowSlot children, arranged side by side or, when vertical, one
+above the other. A pack is either a layout, a child of REveWindowManager, or
+the content of a slot.
+*/
+
+////////////////////////////////////////////////////////////////////////////////
+/// Constructor, used by REveWindowManager and REveWindowSlot.
+
+REveWindowPack::REveWindowPack(const std::string &name, bool vertical) : REveElement(name), fVertical(vertical) {}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Append an empty slot.
+
+REveWindowSlot *REveWindowPack::AddSlot(float weight)
+{
+   auto s = new REveWindowSlot(weight);
+   AddElement(s);
+   return s;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Slot `i`, or nullptr.
+
+REveWindowSlot *REveWindowPack::GetSlot(int i) const
+{
+   if (i < 0 || i >= NumChildren())
+      return nullptr;
+   return static_cast<REveWindowSlot *>(*std::next(fChildren.begin(), i));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// A copy of this pack and its subtree, named `name`, not yet in the element tree.
+
+REveWindowPack *REveWindowPack::Copy(const std::string &name) const
+{
+   auto p = new REveWindowPack(name, fVertical);
+   for (auto c : fChildren) {
+      auto s = static_cast<REveWindowSlot *>(c);
+      p->AddElement(s->Copy(s->fWeight));
+   }
+   return p;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Arrange the slots one above the other, or side by side.
+
+void REveWindowPack::SetVertical(bool v)
+{
+   if (REveWindowManager::EditRefused("REveWindowPack::SetVertical"))
+      return;
+   if (v == fVertical)
+      return;
+   fVertical = v;
+   StampCoreJson();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Append an empty slot with the given weight.
+
+REveWindowSlot *REveWindowPack::NewSlot(float weight)
+{
+   if (REveWindowManager::EditRefused("REveWindowPack::NewSlot"))
+      return nullptr;
+   return AddSlot(weight);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// A pack takes slots only.
+
+Bool_t REveWindowPack::AcceptElement(REveElement *el)
+{
+   return dynamic_cast<REveWindowSlot *>(el) && REveElement::AcceptElement(el);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Write the orientation. Virtual from REveElement.
+
+Int_t REveWindowPack::WriteCoreJson(REveJson &j, Int_t rnr_offset)
+{
+   j["fVertical"] = fVertical;
+   return REveElement::WriteCoreJson(j, rnr_offset);
 }
 
 /** \class REveWindowManager
 \ingroup REve
-Describes nesting of viewers in the main area of the web client, to the right
-of the summary view. The layout is a tree of REveWindowPack objects, the
-top-level one is the main pack.
+Layouts of the viewers in the main area of the web client, to the right of the
+summary view. Each child is a layout, a named REveWindowPack; one of them is the
+default. The layouts are shared by all clients, a client chooses which one it
+shows. The client finds the window manager among the world's children by class.
 
-Viewers that are not placed in the layout are appended to the main pack on the
-client. If the main pack is empty, the client uses its default layout: the first
-viewer on the left and the rest stacked vertically on the right.
+Clients edit a layout with the operations of REveWindowPack and REveWindowSlot,
+which they call as MIRs. In restricted public mode, see
+REveManager::SetHttpPublic(), the edits that come as MIRs are refused.
+
+The program registers named view creators, AddViewCreator(); a client makes a
+new viewer with one of them in a slot, REveWindowSlot::NewView().
+
+Example:
+~~~ {.cpp}
+   auto wm = eveMng->GetWindowManager();
+   auto layout = wm->NewLayout("3D and projections"); // slots side by side
+   layout->NewSlot(2)->SetViewer(view3D);
+   auto column = layout->NewSlot(1)->MakePack(true);  // slots one above the other
+   column->GetSlot(0)->SetViewer(rphiView);
+   column->GetSlot(1)->SetViewer(rhoZView);
+~~~
 */
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Constructor.
 
-REveWindowManager::REveWindowManager(const std::string &n, const std::string &t)
-   : REveElement(n, t), fMainPack(std::make_unique<REveWindowPack>(this, REveWindowPack::kHorizontal))
-{
-}
+REveWindowManager::REveWindowManager(const std::string &n, const std::string &t) : REveElement(n, t) {}
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Destructor.
@@ -227,55 +522,164 @@ REveWindowManager::REveWindowManager(const std::string &n, const std::string &t)
 REveWindowManager::~REveWindowManager() {}
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Clear the layout, client falls back to the default one.
+/// Returns true, and logs, when an edit named `what` comes from a client in
+/// restricted public mode. Calls from the program are not refused.
 
-void REveWindowManager::ResetLayout()
+bool REveWindowManager::EditRefused(const char *what)
 {
-   // The main pack object is kept, so that a pointer from GetMainPack() stays valid.
-   fMainPack->fItems.clear();
-   fMainPack->fOrientation = REveWindowPack::kHorizontal;
-   StampObjProps();
+   if (!stlMirAlpha || !gEve || !gEve->GetHttpPublic())
+      return false;
+   R__LOG_INFO(REveLog()) << what << " is not allowed in restricted public mode";
+   return true;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Remove viewer from the layout, and the sub-packs that the removal leaves empty.
-/// Called from viewer destructor.
+/// Append `layout`; the first one becomes the default.
+
+REveWindowPack *REveWindowManager::AddLayout(REveWindowPack *layout)
+{
+   AddElement(layout);
+   if (!fDefaultLayout) {
+      fDefaultLayout = layout;
+      StampCoreJson();
+   }
+   return layout;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// The layout named `name`, or nullptr.
+
+REveWindowPack *REveWindowManager::GetLayout(const std::string &name) const
+{
+   for (auto c : fChildren)
+      if (c->GetName() == name)
+         return static_cast<REveWindowPack *>(c);
+   return nullptr;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Make `layout`, a child of this window manager, the default layout.
+
+void REveWindowManager::SetDefaultLayout(REveWindowPack *layout)
+{
+   if (EditRefused("REveWindowManager::SetDefaultLayout"))
+      return;
+   if (!layout || layout->GetMother() != this) {
+      R__LOG_ERROR(REveLog()) << "REveWindowManager::SetDefaultLayout not a layout of this window manager";
+      return;
+   }
+   if (layout == fDefaultLayout)
+      return;
+   fDefaultLayout = layout;
+   StampCoreJson();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Append an empty layout named `name`, which must be new. Slots arranged
+/// side by side. Returns nullptr when refused.
+
+REveWindowPack *REveWindowManager::NewLayout(const char *name)
+{
+   if (EditRefused("REveWindowManager::NewLayout"))
+      return nullptr;
+   if (!name || !*name || GetLayout(name)) {
+      R__LOG_ERROR(REveLog()) << "REveWindowManager::NewLayout the name '" << (name ? name : "")
+                              << "' is empty or taken";
+      return nullptr;
+   }
+   return AddLayout(new REveWindowPack(name, false));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Append a copy of the layout with element id `packId`, named `name`, which
+/// must be new. Returns the copy, or nullptr when refused.
+
+REveWindowPack *REveWindowManager::DuplicateLayout(unsigned int packId, const char *name)
+{
+   if (EditRefused("REveWindowManager::DuplicateLayout"))
+      return nullptr;
+   auto src = dynamic_cast<REveWindowPack *>(gEve->FindElementById(packId));
+   if (!src || src->GetMother() != this) {
+      R__LOG_ERROR(REveLog()) << "REveWindowManager::DuplicateLayout no layout with id " << packId;
+      return nullptr;
+   }
+   if (!name || !*name || GetLayout(name)) {
+      R__LOG_ERROR(REveLog()) << "REveWindowManager::DuplicateLayout the name '" << (name ? name : "")
+                              << "' is empty or taken";
+      return nullptr;
+   }
+
+   return AddLayout(src->Copy(name));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Empty the slots that show viewer `v`. Called from the viewer's destructor.
 
 void REveWindowManager::RemoveViewer(REveViewer *v)
 {
-   if (fMainPack->RemoveViewerRecursively(v, true))
-      StampObjProps();
+   ForEachSlot(this, [v](REveWindowSlot *s) {
+      if (s->fViewer == v) {
+         s->fViewer = nullptr;
+         s->ContentChanged();
+      }
+   });
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Replace the layout with one in the JSON format that is streamed to clients.
-/// Called from the client when the user rearranges viewers, so that the layout
-/// is kept on page reload and shared by all clients.
+/// Register `creator` under `name`, replacing a creator of that name. The
+/// creator makes a viewer with its scenes; clients list the names, sorted, and
+/// call one with REveWindowSlot::NewView().
 
-void REveWindowManager::SetLayoutFromJson(const char *json)
+void REveWindowManager::AddViewCreator(const std::string &name, std::function<REveViewer *()> creator)
 {
-   REveWindowPack pack(this, REveWindowPack::kHorizontal);
-   try {
-      REveWindowPack::JsonReader reader;
-      reader.Read(pack, nlohmann::json::parse(json), 1);
-   } catch (std::exception &e) {
-      R__LOG_ERROR(REveLog()) << "REveWindowManager::SetLayoutFromJson " << e.what() << ", layout unchanged";
-      return;
-   }
-   // The main pack object is kept, so that a pointer from GetMainPack() stays valid.
-   fMainPack->fOrientation = pack.fOrientation;
-   fMainPack->fItems = std::move(pack.fItems);
-   StampObjProps();
+   fViewCreators[name] = std::move(creator);
+   StampCoreJson();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Stream the layout.
-/// Virtual from REveElement.
+/// The window manager takes layouts, packs, only.
+
+Bool_t REveWindowManager::AcceptElement(REveElement *el)
+{
+   return dynamic_cast<REveWindowPack *>(el) && REveElement::AcceptElement(el);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// The first remaining layout becomes the default when the default goes.
+
+void REveWindowManager::RemoveElementLocal(REveElement *el)
+{
+   if (el != fDefaultLayout)
+      return;
+   fDefaultLayout = nullptr;
+   for (auto c : fChildren) {
+      if (c != el) {
+         fDefaultLayout = static_cast<REveWindowPack *>(c);
+         break;
+      }
+   }
+   StampCoreJson();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// No default layout without layouts.
+
+void REveWindowManager::RemoveElementsLocal()
+{
+   fDefaultLayout = nullptr;
+   StampCoreJson();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Write the element id of the default layout, 0 for none, and the names of
+/// the view creators. Virtual from REveElement.
 
 Int_t REveWindowManager::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
-   fMainPack->WriteJson(j["Layout"]);
-   j["UT_PostStream"] = "UT_WindowManagerUpdate";
-
+   j["fDefaultLayoutId"] = fDefaultLayout ? fDefaultLayout->GetElementId() : 0u;
+   std::vector<std::string> names;
+   for (auto &nc : fViewCreators)
+      names.push_back(nc.first);
+   j["fViewCreators"] = names;
    return REveElement::WriteCoreJson(j, rnr_offset);
 }

@@ -8,137 +8,513 @@
  * For the list of contributors see $ROOTSYS/README/CREDITS.             *
  *************************************************************************/
 
-// The layout of REveWindowManager: written, read back with SetLayoutFromJson()
-// as a client sends it, and kept unchanged on a layout the server refuses.
+// The layouts of REveWindowManager: the slot operations and the refusals,
+// read back from the elements' core JSON as the clients get it.
 
 #include "gtest/gtest.h"
 
+#include <ROOT/REveClient.hxx>
 #include <ROOT/REveManager.hxx>
+#include <ROOT/REveScene.hxx>
 #include <ROOT/REveViewer.hxx>
 #include <ROOT/REveWindowManager.hxx>
 
 #include <nlohmann/json.hpp>
 
+#include <limits>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace REX = ROOT::Experimental;
 
 namespace {
 
-/// The layout as the window manager streams it to the clients.
-nlohmann::json Layout(REX::REveWindowManager *wm)
+nlohmann::json Core(REX::REveElement *el)
 {
    REX::REveJson rj;
-   wm->WriteCoreJson(rj, -1);
-   return nlohmann::json::parse(rj.dump())["Layout"];
+   el->WriteCoreJson(rj, -1);
+   return nlohmann::json::parse(rj.dump());
 }
 
-/// A chain of `depth` packs, the main pack included, that ends in one viewer.
-std::string Chain(int depth, REX::ElementId_t viewer_id)
+/// Pack `p` and its subtree, from the core JSON of the elements.
+nlohmann::json Desc(REX::REveWindowPack *p)
 {
-   std::string s;
-   for (int i = 1; i < depth; ++i)
-      s += R"({"Vertical":false,"Items":[{"Weight":1,"Pack":)";
-   s += R"({"Vertical":false,"Items":[{"Weight":1,"ViewerId":)" + std::to_string(viewer_id) + "}]}";
-   for (int i = 1; i < depth; ++i)
-      s += "}]}";
-   return s;
+   nlohmann::json slots = nlohmann::json::array();
+   for (auto c : p->RefChildren()) {
+      auto s = static_cast<REX::REveWindowSlot *>(c);
+      auto core = Core(s);
+      nlohmann::json js = {{"Weight", core["fWeight"]}};
+      if (core["fViewerId"] != 0)
+         js["ViewerId"] = core["fViewerId"];
+      if (s->GetPack())
+         js["Pack"] = Desc(s->GetPack());
+      slots.push_back(js);
+   }
+   return {{"Vertical", Core(p)["fVertical"]}, {"Slots", slots}};
 }
 
-struct Viewers {
-   REX::REveViewer *fA, *fB, *fC;
+/// Element ids of the slots of `p` and of its sub-packs, depth first.
+std::vector<REX::ElementId_t> SlotIds(REX::REveWindowPack *p)
+{
+   std::vector<REX::ElementId_t> ids;
+   for (auto c : p->RefChildren()) {
+      ids.push_back(c->GetElementId());
+      if (auto sp = static_cast<REX::REveWindowSlot *>(c)->GetPack()) {
+         auto sub = SlotIds(sp);
+         ids.insert(ids.end(), sub.begin(), sub.end());
+      }
+   }
+   return ids;
+}
+
+/// The program's REveManager, with four viewers created once.
+struct Eve {
+   REX::REveManager *fEve;
+   REX::REveViewer *fA, *fB, *fC, *fD;
 };
 
-/// Three viewers, created once: the manager and its viewers live for the whole test binary.
-Viewers GetViewers()
+/// The window manager without layouts, for a test to fill.
+REX::REveWindowManager *EmptyWM(Eve *e = nullptr)
 {
-   static Viewers v = [] {
-      auto eve = REX::REveManager::Create();
-      return Viewers{eve->SpawnNewViewer("WM A"), eve->SpawnNewViewer("WM B"), eve->SpawnNewViewer("WM C")};
+   static Eve eve = [] {
+      auto m = REX::REveManager::Create();
+      return Eve{m, m->SpawnNewViewer("WM A"), m->SpawnNewViewer("WM B"), m->SpawnNewViewer("WM C"),
+                 m->SpawnNewViewer("WM D")};
    }();
-   return v;
-}
-
-/// A on the left with weight 2, B and C in a column on the right.
-REX::REveWindowManager *SetTwoColumns()
-{
-   auto v = GetViewers();
-   auto wm = REX::REveManager::Create()->GetWindowManager();
-   wm->ResetLayout();
-   auto main = wm->GetMainPack();
-   main->AddViewer(v.fA, 2);
-   auto column = main->NewVerticalPack(1);
-   column->AddViewer(v.fB);
-   column->AddViewer(v.fC);
+   if (e)
+      *e = eve;
+   auto wm = eve.fEve->GetWindowManager();
+   wm->DestroyElements();
    return wm;
 }
 
+/// `json` with the letters A, B, C replaced by the element ids of the viewers.
+nlohmann::json WithIds(std::string json, const Eve &e)
+{
+   for (auto [k, v] : {std::pair{'A', e.fA}, std::pair{'B', e.fB}, std::pair{'C', e.fC}})
+      for (auto p = json.find(k); p != std::string::npos; p = json.find(k))
+         json.replace(p, 1, std::to_string(v->GetElementId()));
+   return nlohmann::json::parse(json);
+}
+
+/// A change cycle in which the world accepts changes: the world gets a
+/// subscriber under a connection id the web window does not have.
+struct ChangeCycle {
+   REX::REveManager *fEve = REX::REveManager::Create();
+   ChangeCycle()
+   {
+      auto win = fEve->GetWebWindow();
+      fEve->GetWorld()->AddSubscriber(std::make_unique<REX::REveClient>(999999u, win));
+      fEve->BeginChange();
+   }
+   ~ChangeCycle()
+   {
+      fEve->EndChange();
+      fEve->GetWorld()->RemoveSubscriber(999999u);
+   }
+};
+
+/// Calls in this scope count as MIRs, as when a client sends them.
+struct MirScope : REX::REveElement {
+   MirScope(REX::REveElement *el) { SetMirContext(el); }
+   ~MirScope() override { ClearMirContext(); }
+};
+
 } // namespace
 
-TEST(REveWindowManager, RoundTripKeepsMainPack)
+TEST(REveWindowManager, NewSlotAndSetViewerById)
 {
-   auto wm = SetTwoColumns();
-   auto main = wm->GetMainPack();
-   auto before = Layout(wm);
-   ASSERT_EQ(before["Items"].size(), 2u);
-   EXPECT_EQ(before["Items"][1]["Pack"]["Items"].size(), 2u);
+   Eve e;
+   auto wm = EmptyWM(&e);
+   auto layout = wm->NewLayout("Main");
+   auto s0 = layout->NewSlot(2);
+   auto s1 = layout->NewSlot();
+   EXPECT_EQ(layout->NumChildren(), 2);
+   EXPECT_EQ(Core(s0)["fWeight"], 2);
+   EXPECT_EQ(Core(s1)["fWeight"], 1);
+   EXPECT_TRUE(s0->IsEmpty());
 
-   wm->SetLayoutFromJson(before.dump().c_str());
-   EXPECT_EQ(Layout(wm), before);
+   s0->SetViewerById(e.fA->GetElementId());
+   EXPECT_EQ(Core(s0)["fViewerId"], e.fA->GetElementId());
 
-   // The held main pack is the one that the layout now uses.
-   EXPECT_EQ(wm->GetMainPack(), main);
-   main->SetVertical();
-   EXPECT_TRUE(Layout(wm)["Vertical"]);
-   wm->ResetLayout();
-   EXPECT_EQ(wm->GetMainPack(), main);
-   EXPECT_TRUE(Layout(wm)["Items"].empty());
+   // Not a viewer: refused, the slot keeps its viewer.
+   s0->SetViewerById(layout->GetElementId());
+   EXPECT_EQ(s0->GetViewer(), e.fA);
+
+   // A viewer is shown once per layout: the other slot is emptied.
+   s1->SetViewerById(e.fA->GetElementId());
+   EXPECT_EQ(s1->GetViewer(), e.fA);
+   EXPECT_EQ(Core(s0)["fViewerId"], 0);
+
+   // In another layout the same viewer is shown again.
+   auto other = wm->NewLayout("Other")->NewSlot();
+   other->SetViewerById(e.fA->GetElementId());
+   EXPECT_EQ(s1->GetViewer(), e.fA);
+   EXPECT_EQ(other->GetViewer(), e.fA);
+
+   s1->SetViewerById(0);
+   EXPECT_TRUE(s1->IsEmpty());
 }
 
-TEST(REveWindowManager, RefusedLayoutsKeepTheOldOne)
+TEST(REveWindowManager, ClearContent)
 {
-   auto id = GetViewers().fA->GetElementId();
-   const std::string refused[] = {
-      "{",                               // malformed
-      "[]",                              // not an object
-      R"({"Vertical":true})",            // no items
-      R"({"Items":[{"ViewerId":"x"}]})", // a viewer id that is not a number
-      Chain(17, id),                     // nested deeper than the limit of 16
-      Chain(10000, id),                  // crashed the server with a stack overflow before the limit
+   Eve e;
+   auto wm = EmptyWM(&e);
+   auto layout = wm->NewLayout("Main");
+   auto s0 = layout->NewSlot();
+   s0->SetViewer(e.fA);
+   s0->ClearContent();
+   EXPECT_TRUE(s0->IsEmpty());
+   EXPECT_EQ(e.fA->GetMother(), e.fEve->GetViewers()); // the viewer stays
+
+   auto sub = s0->MakePack(true);
+   auto sub_id = sub->GetElementId(), inner_id = sub->GetSlot(0)->GetElementId();
+   s0->ClearContent();
+   EXPECT_TRUE(s0->IsEmpty());
+   EXPECT_EQ(e.fEve->FindElementById(sub_id), nullptr);
+   EXPECT_EQ(e.fEve->FindElementById(inner_id), nullptr);
+}
+
+TEST(REveWindowManager, MakePackMovesTheContentIntoTheFirstSlot)
+{
+   Eve e;
+   auto wm = EmptyWM(&e);
+   auto layout = wm->NewLayout("Main");
+   auto s0 = layout->NewSlot(1.5);
+   s0->SetViewer(e.fA);
+   auto id = s0->GetElementId();
+
+   auto sub = s0->MakePack(true);
+   ASSERT_NE(sub, nullptr);
+   EXPECT_EQ(s0->GetPack(), sub);
+   EXPECT_EQ(s0->GetElementId(), id);
+   EXPECT_EQ(s0->GetWeight(), 1.5f);
+   EXPECT_EQ(Core(s0)["fViewerId"], 0);
+   auto a = std::to_string(e.fA->GetElementId());
+   auto expected =
+      R"({"Vertical":false,"Slots":[{"Weight":1.5,"Pack":{"Vertical":true,"Slots":[{"Weight":1,"ViewerId":)" + a +
+      R"(},{"Weight":1}]}}]})";
+   EXPECT_EQ(Desc(layout), nlohmann::json::parse(expected));
+
+   // A slot with a sub-pack: the sub-pack is copied one level down, with new ids.
+   auto sub_desc = Desc(sub);
+   auto sub_id = sub->GetElementId();
+   auto outer = s0->MakePack(false);
+   ASSERT_NE(outer, nullptr);
+   ASSERT_NE(outer->GetSlot(0)->GetPack(), nullptr);
+   EXPECT_EQ(Desc(outer->GetSlot(0)->GetPack()), sub_desc);
+   EXPECT_TRUE(outer->GetSlot(1)->IsEmpty());
+   EXPECT_EQ(e.fEve->FindElementById(sub_id), nullptr);
+}
+
+TEST(REveWindowManager, DepthLimit)
+{
+   auto wm = EmptyWM();
+   auto layout = wm->NewLayout("Deep");
+   auto slot = layout->NewSlot();
+   int depth = 1;
+   while (auto sub = slot->MakePack(depth % 2)) {
+      slot = sub->GetSlot(1);
+      ++depth;
+   }
+   EXPECT_EQ(depth, REX::REveWindowManager::kMaxDepth);
+
+   // Splitting a slot whose sub-pack would go below the limit is refused as well.
+   auto top = layout->GetSlot(0);
+   EXPECT_EQ(top->MakePack(true), nullptr);
+
+   // A swap that would put a sub-pack below the deepest slot is refused.
+   auto small = layout->NewSlot();
+   small->MakePack(true);
+   auto before = Desc(layout);
+   small->SwapContentWith(slot->GetElementId());
+   EXPECT_EQ(Desc(layout), before);
+}
+
+TEST(REveWindowManager, SwapContentWith)
+{
+   Eve e;
+   auto wm = EmptyWM(&e);
+   auto layout = wm->NewLayout("Main");
+   auto s0 = layout->NewSlot(), s1 = layout->NewSlot();
+   s0->SetViewer(e.fA);
+   auto sub = s1->MakePack(true);
+   sub->GetSlot(0)->SetViewer(e.fB);
+   auto sub_desc = Desc(sub);
+   auto sub_id = sub->GetElementId();
+   auto ids = SlotIds(layout);
+
+   // The slots stay, the sub-pack is copied over with new ids.
+   s0->SwapContentWith(s1->GetElementId());
+   ASSERT_NE(s0->GetPack(), nullptr);
+   EXPECT_EQ(Desc(s0->GetPack()), sub_desc);
+   EXPECT_EQ(e.fEve->FindElementById(sub_id), nullptr);
+   EXPECT_EQ(s1->GetViewer(), e.fA);
+   EXPECT_EQ(s1->GetPack(), nullptr);
+   EXPECT_EQ(s0->GetElementId(), ids[0]);
+   EXPECT_EQ(s1->GetElementId(), ids[1]);
+   EXPECT_EQ(Core(s0)["fSwapPartner"], s1->GetElementId());
+   EXPECT_EQ(Core(s1)["fSwapPartner"], s0->GetElementId());
+
+   // A new content clears the partner.
+   s1->ClearContent();
+   EXPECT_EQ(Core(s1)["fSwapPartner"], 0);
+
+   // Refused: a slot inside the other's sub-pack, a slot of another layout, not a slot.
+   auto before = Desc(layout);
+   s0->SwapContentWith(s0->GetPack()->GetSlot(0)->GetElementId());
+   auto foreign = wm->NewLayout("Other")->NewSlot();
+   foreign->SetViewer(e.fC);
+   s1->SwapContentWith(foreign->GetElementId());
+   s1->SwapContentWith(layout->GetElementId());
+   EXPECT_EQ(Desc(layout), before);
+   EXPECT_EQ(foreign->GetViewer(), e.fC);
+}
+
+TEST(REveWindowManager, SwapStampsBothSlots)
+{
+   Eve e;
+   auto wm = EmptyWM(&e);
+   auto layout = wm->NewLayout("Main");
+   auto s0 = layout->NewSlot(), s1 = layout->NewSlot();
+   s0->SetViewer(e.fA);
+   s1->SetViewer(e.fB);
+   {
+      ChangeCycle cc;
+      s0->SwapContentWith(s1->GetElementId());
+      for (auto s : {s0, s1}) {
+         EXPECT_TRUE(s->GetChangeBits() & REX::REveElement::kCBSwap);
+         EXPECT_TRUE(s->GetChangeBits() & REX::REveElement::kCBCoreJson);
+      }
+      EXPECT_EQ(Core(s0)["fSwapPartner"], s1->GetElementId());
+      EXPECT_EQ(Core(s1)["fSwapPartner"], s0->GetElementId());
+      EXPECT_EQ(Core(s0)["fViewerId"], e.fB->GetElementId());
+   }
+   EXPECT_EQ(s0->GetChangeBits(), 0);
+}
+
+TEST(REveWindowManager, Dock)
+{
+   Eve e;
+   // The layout: A (weight 2), B and C side by side. Each case docks C beside A.
+   struct Case {
+      const char *fName;
+      bool fVertical, fBefore;
+      const char *fExpected; // the slots of the layout, with A, B, C for the viewer ids
    };
-   for (auto &json : refused) {
-      auto wm = SetTwoColumns();
-      auto before = Layout(wm);
-      wm->SetLayoutFromJson(json.c_str());
-      EXPECT_EQ(Layout(wm), before) << json.substr(0, 80);
+   const Case cases[] = {
+      {"along, before", false, true,
+       R"([{"Weight":1,"ViewerId":C},{"Weight":1,"ViewerId":A},{"Weight":1,"ViewerId":B},{"Weight":1}])"},
+      {"along, after", false, false,
+       R"([{"Weight":1,"ViewerId":A},{"Weight":1,"ViewerId":C},{"Weight":1,"ViewerId":B},{"Weight":1}])"},
+      {"across, before", true, true,
+       R"([{"Weight":2,"Pack":{"Vertical":true,"Slots":[{"Weight":1,"ViewerId":C},{"Weight":1,"ViewerId":A}]}},{"Weight":1,"ViewerId":B},{"Weight":1}])"},
+      {"across, after", true, false,
+       R"([{"Weight":2,"Pack":{"Vertical":true,"Slots":[{"Weight":1,"ViewerId":A},{"Weight":1,"ViewerId":C}]}},{"Weight":1,"ViewerId":B},{"Weight":1}])"},
+   };
+   for (auto &c : cases) {
+      auto wm = EmptyWM(&e);
+      auto layout = wm->NewLayout("Main");
+      auto sa = layout->NewSlot(2), sb = layout->NewSlot(), sc = layout->NewSlot();
+      sa->SetViewer(e.fA);
+      sb->SetViewer(e.fB);
+      sc->SetViewer(e.fC);
+      auto ids = SlotIds(layout);
+
+      {
+         ChangeCycle cc; // streams the stamps: an element stamped, then destroyed, would be read
+         sa->Dock(e.fC->GetElementId(), c.fVertical, c.fBefore);
+      }
+
+      EXPECT_EQ(Desc(layout)["Slots"], WithIds(c.fExpected, e)) << c.fName;
+      // The slots stay, the source slot is emptied.
+      EXPECT_EQ(sa->GetMother(), layout) << c.fName;
+      EXPECT_TRUE(sc->IsEmpty()) << c.fName;
+      for (auto id : ids)
+         EXPECT_NE(e.fEve->FindElementById(id), nullptr) << c.fName;
    }
 
-   auto wm = SetTwoColumns();
-   wm->SetLayoutFromJson(Chain(16, id).c_str());
-   EXPECT_EQ(Layout(wm), nlohmann::json::parse(Chain(16, id)));
+   // Refused: not a viewer.
+   auto wm = EmptyWM(&e);
+   auto s0 = wm->NewLayout("Main")->NewSlot();
+   s0->SetViewer(e.fA);
+   auto before = Desc(wm->GetLayout("Main"));
+   s0->Dock(s0->GetElementId(), false, false);
+   EXPECT_EQ(Desc(wm->GetLayout("Main")), before);
 }
 
-TEST(REveWindowManager, WeightsThatASplitterCannotUseReadAsOne)
+TEST(REveWindowManager, DockAlongSendsTheOrder)
 {
-   auto id = std::to_string(GetViewers().fA->GetElementId());
-   for (const char *w : {"-5", "0", "1e39", "null", R"("2")"}) {
-      auto wm = SetTwoColumns();
-      wm->SetLayoutFromJson(
-         (R"({"Vertical":false,"Items":[{"Weight":)" + std::string(w) + R"(,"ViewerId":)" + id + "}]}").c_str());
-      auto items = Layout(wm)["Items"];
-      ASSERT_EQ(items.size(), 1u) << w;
-      EXPECT_EQ(items[0]["Weight"], 1) << w;
+   Eve e;
+   auto wm = EmptyWM(&e);
+   auto layout = wm->NewLayout("Main");
+   auto s0 = layout->NewSlot(), s1 = layout->NewSlot();
+   s0->SetViewer(e.fA);
+   s1->SetViewer(e.fB);
+   ChangeCycle cc;
+   s1->Dock(e.fA->GetElementId(), false, true);
+   auto world = cc.fEve->GetWorld();
+   world->EndAcceptingChanges();
+   world->StreamRepresentationChanges();
+   auto hdr = nlohmann::json::parse(world->GetOutputJson())["header"];
+   ASSERT_EQ(hdr["containerRays"].size(), 1u);
+   EXPECT_EQ(hdr["containerRays"][0]["mother"], layout->GetElementId());
+   std::vector<REX::ElementId_t> ids;
+   for (auto c : layout->RefChildren())
+      ids.push_back(c->GetElementId());
+   EXPECT_EQ(hdr["containerRays"][0]["ids"], nlohmann::json(ids));
+   EXPECT_EQ(ids.back(), s1->GetElementId());
+}
+TEST(REveWindowManager, NewView)
+{
+   Eve e;
+   auto wm = EmptyWM(&e);
+   wm->AddViewCreator("WM test", [] { return REX::gEve->SpawnNewViewer("WM new"); });
+   EXPECT_EQ(Core(wm)["fViewCreators"], nlohmann::json::parse(R"(["WM test"])"));
+   auto layout = wm->NewLayout("Main");
+   auto s0 = layout->NewSlot(), s1 = layout->NewSlot();
+   auto n_viewers = e.fEve->GetViewers()->NumChildren();
+
+   // Unknown name: refused, nothing made.
+   s0->NewView("WM unknown");
+   EXPECT_TRUE(s0->IsEmpty());
+   EXPECT_EQ(e.fEve->GetViewers()->NumChildren(), n_viewers);
+
+   {
+      ChangeCycle cc;
+      s0->NewView("WM test");
+      s1->NewView("WM test");
+   }
+   ASSERT_NE(s0->GetViewer(), nullptr);
+   ASSERT_NE(s1->GetViewer(), nullptr);
+   EXPECT_EQ(e.fEve->GetViewers()->NumChildren(), n_viewers + 2);
+   EXPECT_EQ(s0->GetViewer()->GetMother(), e.fEve->GetViewers());
+   EXPECT_EQ(s0->GetViewer()->GetName(), "WM new");
+   EXPECT_EQ(s1->GetViewer()->GetName(), "WM new 2");
+
+   s0->GetViewer()->Destroy();
+   s1->GetViewer()->Destroy();
+   EXPECT_TRUE(s0->IsEmpty());
+}
+
+TEST(REveWindowManager, SetWeight)
+{
+   auto wm = EmptyWM();
+   auto s = wm->NewLayout("Main")->NewSlot();
+   s->SetWeight(2.5);
+   EXPECT_EQ(Core(s)["fWeight"], 2.5);
+   for (float w : {-5.f, 0.f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+      s->SetWeight(2.5);
+      s->SetWeight(w);
+      EXPECT_EQ(s->GetWeight(), 1) << w;
    }
 }
 
-TEST(REveWindowManager, RemoveViewerPrunesEmptyPacks)
+TEST(REveWindowManager, DestroyedViewerEmptiesItsSlots)
 {
-   auto v = GetViewers();
-   auto wm = SetTwoColumns();
-   wm->RemoveViewer(v.fB);
-   EXPECT_EQ(Layout(wm)["Items"][1]["Pack"]["Items"].size(), 1u);
-   wm->RemoveViewer(v.fC);
-   auto items = Layout(wm)["Items"];
-   ASSERT_EQ(items.size(), 1u);
-   EXPECT_EQ(items[0]["ViewerId"], v.fA->GetElementId());
+   Eve e;
+   auto wm = EmptyWM(&e);
+   auto v = e.fEve->SpawnNewViewer("WM doomed");
+   auto s0 = wm->NewLayout("Main")->NewSlot();
+   auto s1 = wm->NewLayout("Other")->NewSlot()->MakePack(true)->GetSlot(1);
+   s0->SetViewer(v);
+   s1->SetViewer(v);
+   v->Destroy();
+   EXPECT_TRUE(s0->IsEmpty());
+   EXPECT_TRUE(s1->IsEmpty());
+   EXPECT_EQ(Core(s1)["fViewerId"], 0);
+}
+
+TEST(REveWindowManager, SlotIdsStayThroughEdits)
+{
+   Eve e;
+   auto wm = EmptyWM(&e);
+   auto layout = wm->NewLayout("Main");
+   for (int i = 0; i < 4; ++i)
+      layout->NewSlot();
+   auto ids = SlotIds(layout);
+
+   layout->GetSlot(0)->SetViewer(e.fA);
+   layout->GetSlot(1)->SetViewerById(e.fB->GetElementId());
+   layout->GetSlot(2)->MakePack(true)->GetSlot(1)->SetViewer(e.fC);
+   layout->GetSlot(0)->SwapContentWith(layout->GetSlot(2)->GetElementId());
+   layout->GetSlot(3)->SetWeight(3);
+   layout->GetSlot(1)->ClearContent();
+   layout->SetVertical(true);
+
+   std::vector<REX::ElementId_t> now;
+   for (auto c : layout->RefChildren())
+      now.push_back(c->GetElementId());
+   EXPECT_EQ(now, ids);
+   for (auto id : ids)
+      EXPECT_NE(e.fEve->FindElementById(id), nullptr);
+}
+
+TEST(REveWindowManager, PublicModeRefusesClientEdits)
+{
+   Eve e;
+   auto wm = EmptyWM(&e);
+   auto layout = wm->NewLayout("Main");
+   auto s0 = layout->NewSlot(), s1 = layout->NewSlot();
+   s0->SetViewer(e.fA);
+   auto before = Desc(layout);
+
+   e.fEve->SetHttpPublic(true);
+   {
+      MirScope mir(s0);
+      EXPECT_EQ(layout->NewSlot(), nullptr);
+      layout->SetVertical(true);
+      s0->SetWeight(3);
+      s1->SetViewerById(e.fB->GetElementId());
+      s0->ClearContent();
+      EXPECT_EQ(s0->MakePack(true), nullptr);
+      s0->SwapContentWith(s1->GetElementId());
+      s0->Dock(e.fB->GetElementId(), false, false);
+      s1->NewView("WM test");
+      EXPECT_EQ(wm->NewLayout("Mine"), nullptr);
+      EXPECT_EQ(wm->DuplicateLayout(layout->GetElementId(), "Copy"), nullptr);
+   }
+   EXPECT_EQ(Desc(layout), before);
+   EXPECT_EQ(wm->NumChildren(), 1);
+
+   // The program itself still edits.
+   s1->SetViewer(e.fB);
+   EXPECT_EQ(s1->GetViewer(), e.fB);
+   e.fEve->SetHttpPublic(false);
+}
+
+TEST(REveWindowManager, SeveralLayoutsAndTheDefault)
+{
+   Eve e;
+   auto wm = EmptyWM(&e);
+   EXPECT_EQ(wm->GetDefaultLayout(), nullptr);
+   EXPECT_EQ(Core(wm)["fDefaultLayoutId"], 0);
+
+   auto main = wm->NewLayout("Main");
+   auto tables = wm->NewLayout("Tables");
+   EXPECT_EQ(wm->GetDefaultLayout(), main);
+   EXPECT_EQ(wm->NewLayout("Main"), nullptr);
+   EXPECT_EQ(wm->NewLayout(""), nullptr);
+   EXPECT_EQ(wm->GetLayout("Tables"), tables);
+
+   wm->SetDefaultLayout(tables);
+   EXPECT_EQ(Core(wm)["fDefaultLayoutId"], tables->GetElementId());
+
+   main->NewSlot(2)->SetViewer(e.fA);
+   main->NewSlot()->MakePack(true)->GetSlot(1)->SetViewer(e.fB);
+   auto copy = wm->DuplicateLayout(main->GetElementId(), "Copy");
+   ASSERT_NE(copy, nullptr);
+   EXPECT_EQ(Desc(copy), Desc(main));
+   EXPECT_EQ(wm->DuplicateLayout(main->GetElementId(), "Tables"), nullptr);
+   EXPECT_EQ(wm->DuplicateLayout(copy->GetSlot(0)->GetElementId(), "Slot"), nullptr);
+
+   // Editing the copy leaves the original.
+   copy->GetSlot(0)->ClearContent();
+   EXPECT_EQ(main->GetSlot(0)->GetViewer(), e.fA);
+
+   // The default goes: the first remaining layout becomes the default.
+   tables->Destroy();
+   EXPECT_EQ(wm->GetDefaultLayout(), main);
+   EXPECT_EQ(Core(wm)["fDefaultLayoutId"], main->GetElementId());
 }

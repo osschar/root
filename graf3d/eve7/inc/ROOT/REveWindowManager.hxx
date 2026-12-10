@@ -14,94 +14,123 @@
 
 #include <ROOT/REveElement.hxx>
 
-#include <memory>
-#include <vector>
+#include <functional>
+#include <map>
+#include <string>
 
 namespace ROOT {
 namespace Experimental {
 
 class REveViewer;
-class REveWindowManager;
+class REveWindowPack;
+
+////////////////////////////////////////////////////////////////////////////////
+/// REveWindowSlot
+/// Entry of a pack: a weight and one content, empty, a viewer or a sub-pack.
+////////////////////////////////////////////////////////////////////////////////
+
+class REveWindowSlot : public REveElement {
+   friend class REveWindowPack;
+   friend class REveWindowManager;
+
+private:
+   float fWeight{1};
+   REveViewer *fViewer{nullptr}; ///<! Shown, not owned; REveWindowManager::RemoveViewer() clears it.
+   ElementId_t fSwapPartner{0};  ///<! Slot of the last SwapContentWith(), until the content changes again.
+
+   REveWindowSlot(float weight);
+
+   void DropContent();
+   void ContentChanged();
+   REveWindowSlot *Copy(float weight) const;
+   REveWindowPack *Split(bool vertical, bool contentSecond);
+
+public:
+   float GetWeight() const { return fWeight; }
+   REveViewer *GetViewer() const { return fViewer; }
+   REveWindowPack *GetPack() const;
+   bool IsEmpty() const { return !fViewer && !HasChildren(); }
+
+   void SetWeight(float w);
+   void SetViewer(REveViewer *v);
+   void SetViewerById(unsigned int id);
+   void ClearContent();                       // MIR{}
+   REveWindowPack *MakePack(bool vertical);   // MIR{}
+   void SwapContentWith(unsigned int slotId); // MIR{}
+   void Dock(unsigned int viewerId, bool vertical, bool before); // MIR{}
+   void NewView(const char *creator);                            // MIR{}
+
+   Bool_t AcceptElement(REveElement *el) override;
+   Int_t WriteCoreJson(REveJson &j, Int_t rnr_offset) override;
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 /// REveWindowPack
-/// Container arranging viewers and sub-packs either horizontally or vertically.
+/// Slots arranged side by side or one above the other.
 ////////////////////////////////////////////////////////////////////////////////
 
-class REveWindowPack
-{
+class REveWindowPack : public REveElement {
+   friend class REveWindowSlot;
    friend class REveWindowManager;
 
-public:
-   enum EOrientation { kHorizontal, kVertical };
-
 private:
-   struct Item {
-      REveViewer *fViewer{nullptr};
-      std::unique_ptr<REveWindowPack> fPack;
-      float fWeight{1};
-   };
+   bool fVertical{false};
 
-   REveWindowPack(const REveWindowPack &) = delete;
-   REveWindowPack &operator=(const REveWindowPack &) = delete;
+   REveWindowPack(const std::string &name, bool vertical);
 
-   REveWindowManager *fManager{nullptr}; //!
-   EOrientation fOrientation{kHorizontal};
-   std::vector<Item> fItems;             //!
-
-   void LayoutChanged();
-   bool RemoveViewerRecursively(REveViewer *v, bool prune);
-   void WriteJson(REveJson &j) const;
-   struct JsonReader; // reads a layout, in REveWindowManager.cxx, keeping its parser out of this header
+   REveWindowSlot *AddSlot(float weight);
+   REveWindowPack *Copy(const std::string &name) const;
 
 public:
-   REveWindowPack(REveWindowManager *m, EOrientation o) : fManager(m), fOrientation(o) {}
+   bool IsVertical() const { return fVertical; }
+   REveWindowSlot *GetSlot(int i) const;
 
-   REveWindowPack *NewPack(EOrientation o, float weight = 1);
-   REveWindowPack *NewHorizontalPack(float weight = 1) { return NewPack(kHorizontal, weight); }
-   REveWindowPack *NewVerticalPack(float weight = 1) { return NewPack(kVertical, weight); }
+   void SetVertical(bool v);
+   REveWindowSlot *NewSlot(float weight = 1); // MIR{}
 
-   void AddViewer(REveViewer *v, float weight = 1);
-
-   void SetOrientation(EOrientation o);
-   void SetVertical(bool x = true) { SetOrientation(x ? kVertical : kHorizontal); }
-   void SetHorizontal() { SetOrientation(kHorizontal); }
-
-   EOrientation GetOrientation() const { return fOrientation; }
-   bool IsVertical() const { return fOrientation == kVertical; }
-
-   size_t GetNItems() const { return fItems.size(); }
-   bool IsEmpty() const { return fItems.empty(); }
-
-   void Clear();
+   Bool_t AcceptElement(REveElement *el) override;
+   Int_t WriteCoreJson(REveJson &j, Int_t rnr_offset) override;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
 /// REveWindowManager
-/// Describes how viewers are nested in the main area of the web client.
-/// The summary view and the menu bar are not part of the layout.
-/// If the main pack is empty, the client uses its default layout.
+/// Named layouts of the viewers in the main area of the web client.
 ////////////////////////////////////////////////////////////////////////////////
 
-class REveWindowManager : public REveElement
-{
+class REveWindowManager : public REveElement {
+   friend class REveWindowSlot;
+   friend class REveWindowPack;
+
 private:
    REveWindowManager(const REveWindowManager &) = delete;
    REveWindowManager &operator=(const REveWindowManager &) = delete;
 
-   std::unique_ptr<REveWindowPack> fMainPack; //!
+   REveWindowPack *fDefaultLayout{nullptr}; ///<!
+   std::map<std::string, std::function<REveViewer *()>> fViewCreators; ///<!
+
+   static bool EditRefused(const char *what);
+   REveWindowPack *AddLayout(REveWindowPack *layout);
 
 public:
+   /// Packs nested deeper are refused; a layout is at depth 1.
+   static constexpr int kMaxDepth = 16;
+
    REveWindowManager(const std::string &n = "WindowManager", const std::string &t = "");
    ~REveWindowManager() override;
 
-   REveWindowPack *GetMainPack() const { return fMainPack.get(); }
+   REveWindowPack *GetLayout(const std::string &name) const;
+   REveWindowPack *GetDefaultLayout() const { return fDefaultLayout; }
+   void SetDefaultLayout(REveWindowPack *layout);
 
-   void ResetLayout();
+   REveWindowPack *NewLayout(const char *name);                            // MIR{}
+   REveWindowPack *DuplicateLayout(unsigned int packId, const char *name); // MIR{}
+
    void RemoveViewer(REveViewer *v);
+   void AddViewCreator(const std::string &name, std::function<REveViewer *()> creator);
 
-   void SetLayoutFromJson(const char *json); // MIR{}
-
+   Bool_t AcceptElement(REveElement *el) override;
+   void RemoveElementLocal(REveElement *el) override;
+   void RemoveElementsLocal() override;
    Int_t WriteCoreJson(REveJson &j, Int_t rnr_offset) override;
 };
 
