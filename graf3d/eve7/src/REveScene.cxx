@@ -130,6 +130,15 @@ void REveScene::SceneElementRemoved(ElementId_t id)
    fRemovedElements.push_back(id);
 }
 
+////////////////////////////////////////////////////////////////////////////////
+/// Element `motherId` got a child at a position: the next scene changes send
+/// the order of its children. The mother is looked up when they are streamed.
+
+void REveScene::SceneChildOrderChanged(ElementId_t motherId)
+{
+   fOrderChanged.insert(motherId);
+}
+
 void REveScene::EndAcceptingChanges()
 {
    if ( ! fAcceptingChanges) return;
@@ -283,6 +292,22 @@ void REveScene::StreamRepresentationChanges()
    jhdr["removedElements"] = REveJson::array();
    for (auto &re : fRemovedElements)
       jhdr["removedElements"].push_back(re);
+
+   // Container rays: "order" gives the child ids of a mother in the server's
+   // order. A mother destroyed in this change cycle is skipped.
+   REveJson rays = REveJson::array();
+   for (auto id : fOrderChanged) {
+      if (auto m = REX::gEve->FindElementById(id)) {
+         std::vector<ElementId_t> ids;
+         for (auto c : m->fChildren)
+            if (c->fMother == m)
+               ids.push_back(c->fElementId);
+         rays.push_back({{"op", "order"}, {"mother", id}, {"ids", ids}});
+      }
+   }
+   if (!rays.empty())
+      jhdr["containerRays"] = std::move(rays);
+   fOrderChanged.clear();
 
    jhdr["numRepresentationChanged"] = fChangedElements.size();
 
@@ -473,7 +498,7 @@ Bool_t REveScene::IsChanged() const
      ::Info("REveScene::IsChanged","%s (changed_or_added=%d, removed=%d)", GetCName(),
           (int) fChangedElements.size(), (int) fRemovedElements.size());
 
-   return ! (fChangedElements.empty() && fRemovedElements.empty());
+   return !(fChangedElements.empty() && fRemovedElements.empty() && fOrderChanged.empty());
 }
 
 
