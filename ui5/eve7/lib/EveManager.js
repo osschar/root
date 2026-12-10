@@ -988,17 +988,6 @@ sap.ui.define(['rootui5/eve7/lib/ElementMaker'], function(ElementMaker) {
          }
       }
 
-      UT_WindowManagerUpdate(el) {
-         // initial import is handled when viewers are created
-         if (el.changeBit === undefined || el.changeBit === 0)
-            return;
-
-         this.controllers.forEach(ctrl => {
-            if (typeof ctrl.onWindowLayoutChanged === "function")
-               ctrl.onWindowLayoutChanged(el);
-         });
-      }
-
       //==============================================================================
       // Offline handling
       //==============================================================================

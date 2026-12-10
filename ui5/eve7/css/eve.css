@@ -129,6 +129,12 @@
 	opacity: 0.4;
 }
 
+/* pane of an empty slot of the window layout */
+.eveEmptySlot {
+	box-sizing: border-box;
+	border: 1px dashed #888;
+}
+
 .eveViewDropIndicator {
 	position: fixed;
 	display: none;
