@@ -1,8 +1,10 @@
 /// \file
 /// \ingroup tutorial_eve_7
 ///  This example demonstrates nesting of viewers with REveWindowManager.
-///  Viewers are arranged in horizontal and vertical packs to the right of
-///  the summary view. Command "SwitchLayout" changes the layout at run time.
+///  Viewers are shown in the slots of horizontal and vertical packs, to the
+///  right of the summary view. The window manager holds three named layouts;
+///  command "SwitchLayout" makes the next one the default at run time. An empty
+///  slot offers new views from the view creators registered here.
 ///
 /// \macro_code
 ///
@@ -76,29 +78,28 @@ REX::REveViewer *makeProjectedView(const char *name, REX::REveProjection::EPType
 //   |    3D     +--------+--------+
 //   |           |  RhoZ  |  Side  |
 //   +-----------+--------+--------+
-void nestedLayout()
+void nestedLayout(REX::REveWindowManager *wm)
 {
-   auto wm = eveMng->GetWindowManager();
-   wm->ResetLayout();
-   auto main = wm->GetMainPack(); // horizontal
-   main->AddViewer(viewers[0], 1.5);
-   auto column = main->NewVerticalPack(1);
-   column->AddViewer(viewers[1]);
-   auto row = column->NewHorizontalPack(1);
-   row->AddViewer(viewers[2]);
-   row->AddViewer(viewers[3]);
+   auto layout = wm->NewLayout("Nested"); // slots side by side
+   layout->NewSlot(1.5)->SetViewer(viewers[0]);
+   auto column = layout->NewSlot(1)->MakePack(true); // two slots, one above the other
+   column->GetSlot(0)->SetViewer(viewers[1]);
+   auto row = column->GetSlot(1)->MakePack(false);
+   row->GetSlot(0)->SetViewer(viewers[2]);
+   row->GetSlot(1)->SetViewer(viewers[3]);
 }
 
 // All viewers stacked vertically.
-void columnLayout()
+void columnLayout(REX::REveWindowManager *wm)
 {
-   auto wm = eveMng->GetWindowManager();
-   wm->ResetLayout();
-   auto main = wm->GetMainPack();
-   main->SetVertical();
+   auto layout = wm->NewLayout("Column");
+   layout->SetVertical(true);
    for (auto v : viewers)
-      main->AddViewer(v);
+      layout->NewSlot()->SetViewer(v);
 }
+
+// Layout names; "Automatic" has no slots, the client arranges the viewers itself.
+const char *layoutNames[] = {"Nested", "Column", "Automatic"};
 
 class LayoutSwitcher : public REX::REveElement {
    int fLayout{0};
@@ -109,12 +110,8 @@ public:
    void SwitchLayout()
    {
       fLayout = (fLayout + 1) % 3;
-      if (fLayout == 0)
-         nestedLayout();
-      else if (fLayout == 1)
-         columnLayout();
-      else
-         eveMng->GetWindowManager()->ResetLayout(); // client default layout
+      auto wm = eveMng->GetWindowManager();
+      wm->SetDefaultLayout(wm->GetLayout(layoutNames[fLayout]));
    }
 };
 
@@ -135,7 +132,20 @@ void window_manager()
    side->SetCameraType(REX::REveViewer::kCameraOrthoZOY);
    viewers.push_back(side);
 
-   nestedLayout();
+   auto wm = eveMng->GetWindowManager();
+   // Views that a client can add in an empty slot, with "New view".
+   wm->AddViewCreator("3D", [] {
+      auto v = eveMng->SpawnNewViewer("3D View");
+      v->AddScene(eveMng->GetGlobalScene());
+      v->AddScene(eveMng->GetEventScene());
+      return v;
+   });
+   wm->AddViewCreator("RPhi", [] { return makeProjectedView("RPhi View", REX::REveProjection::kPT_RPhi); });
+   wm->AddViewCreator("RhoZ", [] { return makeProjectedView("RhoZ View", REX::REveProjection::kPT_RhoZ); });
+
+   nestedLayout(wm); // the first layout is the default
+   columnLayout(wm);
+   wm->NewLayout(layoutNames[2]);
 
    auto switcher = new LayoutSwitcher();
    eveMng->GetWorld()->AddElement(switcher);

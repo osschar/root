@@ -1,8 +1,9 @@
 /// \file
 /// \ingroup tutorial_eve_7
 ///  This example shows several nested viewer layouts made with REveWindowManager.
-///  The layout is chosen with the macro argument ("grid", "spiral", "dashboard",
-///  "columns") and can be cycled at run time with the "NextLayout" command.
+///  All four layouts ("grid", "spiral", "dashboard", "columns") are made; the
+///  macro argument chooses the default one, and the "NextLayout" command makes
+///  the next one the default at run time.
 ///
 ///  Usage: root 'nested_layouts.C("spiral")'
 ///
@@ -87,6 +88,15 @@ REX::REveViewer *makeProjectedView(const char *name, REX::REveProjection::EPType
 // Layouts
 //==============================================================================
 
+// Show n viewers, from gViews[first] on, in the slots of pack p, adding slots as needed.
+void show(REX::REveWindowPack *p, size_t first, size_t n)
+{
+   for (size_t i = 0; i < n; ++i) {
+      auto slot = p->GetSlot(i) ? p->GetSlot(i) : p->NewSlot();
+      slot->SetViewer(gViews[first + i]);
+   }
+}
+
 // Two rows of three viewers: a vertical pack of horizontal packs.
 //
 //   +------+------+------+
@@ -94,14 +104,11 @@ REX::REveViewer *makeProjectedView(const char *name, REX::REveProjection::EPType
 //   +------+------+------+
 //   | Front| Side | Top  |
 //   +------+------+------+
-void gridLayout(REX::REveWindowPack *main)
+void gridLayout(REX::REveWindowPack *layout)
 {
-   main->SetVertical();
-   for (int r = 0; r < 2; ++r) {
-      auto row = main->NewHorizontalPack();
-      for (int c = 0; c < 3; ++c)
-         row->AddViewer(gViews[3 * r + c]);
-   }
+   layout->SetVertical(true);
+   for (int r = 0; r < 2; ++r)
+      show(layout->NewSlot()->MakePack(false), 3 * r, 3);
 }
 
 // Each pack splits off one viewer and nests the rest in a pack of the
@@ -114,19 +121,22 @@ void gridLayout(REX::REveWindowPack *main)
 //   |           |RhoZ +--+--+
 //   |           |     |Si|To|
 //   +-----------+-----+--+--+
-void spiralLayout(REX::REveWindowPack *main)
+void spiralLayout(REX::REveWindowPack *layout)
 {
-   auto pack = main; // horizontal
-   for (size_t i = 0; i < gViews.size(); ++i) {
-      bool last = (i == gViews.size() - 1);
-      pack->AddViewer(gViews[i]);
-      if (!last && i < gViews.size() - 2)
-         pack = pack->IsVertical() ? pack->NewHorizontalPack() : pack->NewVerticalPack();
+   layout->NewSlot()->SetViewer(gViews[0]);
+   auto slot = layout->NewSlot();
+   bool vertical = layout->IsVertical();
+   for (size_t i = 1; i + 1 < gViews.size(); ++i) {
+      vertical = !vertical;
+      auto pack = slot->MakePack(vertical);
+      pack->GetSlot(0)->SetViewer(gViews[i]);
+      slot = pack->GetSlot(1);
    }
+   slot->SetViewer(gViews.back());
 }
 
 // Large 3D view on top, below it projections in a column next to a
-// row of orthographic gViews.
+// row of orthographic views.
 //
 //   +-----------------------+
 //   |          3D           |
@@ -135,17 +145,14 @@ void spiralLayout(REX::REveWindowPack *main)
 //   +------+ Front|Side|Top |
 //   | RhoZ |                |
 //   +------+----------------+
-void dashboardLayout(REX::REveWindowPack *main)
+void dashboardLayout(REX::REveWindowPack *layout)
 {
-   main->SetVertical();
-   main->AddViewer(gViews[0], 2);
-   auto bottom = main->NewHorizontalPack(1);
-   auto proj = bottom->NewVerticalPack(1);
-   proj->AddViewer(gViews[1]);
-   proj->AddViewer(gViews[2]);
-   auto ortho = bottom->NewHorizontalPack(3);
-   for (int i = 3; i < 6; ++i)
-      ortho->AddViewer(gViews[i]);
+   layout->SetVertical(true);
+   layout->NewSlot(2)->SetViewer(gViews[0]);
+   auto bottom = layout->NewSlot(1)->MakePack(false);
+   show(bottom->GetSlot(0)->MakePack(true), 1, 2);
+   bottom->GetSlot(1)->SetWeight(3);
+   show(bottom->GetSlot(1)->MakePack(false), 3, 3);
 }
 
 // Three columns with different splits.
@@ -157,26 +164,21 @@ void dashboardLayout(REX::REveWindowPack *main)
 //   |      |      +------+
 //   |      |      | Top  |
 //   +------+------+------+
-void columnsLayout(REX::REveWindowPack *main)
+void columnsLayout(REX::REveWindowPack *layout)
 {
-   main->AddViewer(gViews[0], 1.5);
-   auto c1 = main->NewVerticalPack();
-   c1->AddViewer(gViews[1]);
-   c1->AddViewer(gViews[2]);
-   auto c2 = main->NewVerticalPack();
-   for (int i = 3; i < 6; ++i)
-      c2->AddViewer(gViews[i]);
+   layout->NewSlot(1.5)->SetViewer(gViews[0]);
+   show(layout->NewSlot()->MakePack(true), 1, 2);
+   show(layout->NewSlot()->MakePack(true), 3, 3);
 }
 
 std::vector<std::pair<std::string, void (*)(REX::REveWindowPack *)>> layouts = {
    {"grid", gridLayout}, {"spiral", spiralLayout}, {"dashboard", dashboardLayout}, {"columns", columnsLayout}};
 
-void applyLayout(size_t idx)
+void setDefaultLayout(size_t idx)
 {
    auto wm = eveMng->GetWindowManager();
-   wm->ResetLayout();
-   layouts[idx].second(wm->GetMainPack());
-   printf("nested_layouts: using layout \"%s\"\n", layouts[idx].first.c_str());
+   wm->SetDefaultLayout(wm->GetLayout(layouts[idx].first));
+   printf("nested_layouts: default layout \"%s\"\n", layouts[idx].first.c_str());
 }
 
 class LayoutCycler : public REX::REveElement {
@@ -188,7 +190,7 @@ public:
    void NextLayout()
    {
       fIdx = (fIdx + 1) % layouts.size();
-      applyLayout(fIdx);
+      setDefaultLayout(fIdx);
    }
 };
 
@@ -208,6 +210,9 @@ void nested_layouts(const char *layout = "dashboard")
    gViews.push_back(makeView("Side", REX::REveCamera::kCameraOrthoZOY));
    gViews.push_back(makeView("Top", REX::REveCamera::kCameraOrthoZOX));
 
+   for (auto &l : layouts)
+      l.second(eveMng->GetWindowManager()->NewLayout(l.first.c_str()));
+
    size_t idx = 0;
    while (idx < layouts.size() && layouts[idx].first != layout)
       ++idx;
@@ -215,7 +220,7 @@ void nested_layouts(const char *layout = "dashboard")
       printf("nested_layouts: unknown layout \"%s\", using \"%s\"\n", layout, layouts[0].first.c_str());
       idx = 0;
    }
-   applyLayout(idx);
+   setDefaultLayout(idx);
 
    auto cycler = new LayoutCycler(idx);
    eveMng->GetWorld()->AddElement(cycler);
