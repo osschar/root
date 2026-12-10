@@ -18,6 +18,7 @@
 #include <ROOT/REveUtil.hxx>
 #include <ROOT/RWebWindow.hxx>
 
+#include <algorithm>
 #include <cassert>
 #include <map>
 #include <set>
@@ -79,6 +80,11 @@ void REveScene::AddSubscriber(std::unique_ptr<REveClient> &&sub)
    // XXX Here should send out the package to the new subscriber,
    // In principle can expect a new one in short time?
    // Keep streamed data until next begin change, maybe.
+}
+
+bool REveScene::HasSubscriber(unsigned id) const
+{
+   return std::any_of(fSubscribers.begin(), fSubscribers.end(), [id](auto &client) { return client->fId == id; });
 }
 
 void REveScene::RemoveSubscriber(unsigned id)
