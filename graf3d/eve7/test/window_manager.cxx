@@ -89,10 +89,10 @@ REX::REveWindowManager *EmptyWM(Eve *e = nullptr)
    return wm;
 }
 
-/// `json` with the letters A, B, C replaced by the element ids of the viewers.
+/// `json` with the letters A, B, C, D replaced by the element ids of the viewers.
 nlohmann::json WithIds(std::string json, const Eve &e)
 {
-   for (auto [k, v] : {std::pair{'A', e.fA}, std::pair{'B', e.fB}, std::pair{'C', e.fC}})
+   for (auto [k, v] : {std::pair{'A', e.fA}, std::pair{'B', e.fB}, std::pair{'C', e.fC}, std::pair{'D', e.fD}})
       for (auto p = json.find(k); p != std::string::npos; p = json.find(k))
          json.replace(p, 1, std::to_string(v->GetElementId()));
    return nlohmann::json::parse(json);
@@ -472,8 +472,10 @@ TEST(REveWindowManager, PublicModeRefusesClientEdits)
       s0->SwapContentWith(s1->GetElementId());
       s0->Dock(e.fB->GetElementId(), false, false);
       s1->NewView("WM test");
+      wm->RemoveSlot(s1->GetElementId());
       EXPECT_EQ(wm->NewLayout("Mine"), nullptr);
       EXPECT_EQ(wm->DuplicateLayout(layout->GetElementId(), "Copy"), nullptr);
+      wm->RemoveLayout(layout->GetElementId());
    }
    EXPECT_EQ(Desc(layout), before);
    EXPECT_EQ(wm->NumChildren(), 1);
@@ -513,8 +515,84 @@ TEST(REveWindowManager, SeveralLayoutsAndTheDefault)
    copy->GetSlot(0)->ClearContent();
    EXPECT_EQ(main->GetSlot(0)->GetViewer(), e.fA);
 
+   auto copy_id = copy->GetElementId();
+   wm->RemoveLayout(copy->GetSlot(0)->GetElementId()); // not a layout
+   EXPECT_EQ(wm->GetLayout("Copy"), copy);
+   wm->RemoveLayout(copy_id);
+   EXPECT_EQ(wm->GetLayout("Copy"), nullptr);
+   EXPECT_EQ(e.fEve->FindElementById(copy_id), nullptr);
+
    // The default goes: the first remaining layout becomes the default.
-   tables->Destroy();
+   wm->RemoveLayout(tables->GetElementId());
    EXPECT_EQ(wm->GetDefaultLayout(), main);
    EXPECT_EQ(Core(wm)["fDefaultLayoutId"], main->GetElementId());
+}
+
+TEST(REveWindowManager, RemoveSlot)
+{
+   Eve e;
+   // The layout: A (weight 2), then with weight 3 a column of B and a row. The
+   // row has C and, with weight 2, a row of D and an empty slot. Each case
+   // removes one slot, by its path of slot indices.
+   struct Case {
+      const char *fName;
+      std::vector<int> fPath;
+      const char *fExpected; // the slots of the layout after the removal, with A to D for the viewer ids
+   };
+   const Case cases[] = {
+      {"from the layout",
+       {0},
+       R"([{"Weight":3,"Pack":{"Vertical":true,"Slots":[{"Weight":1,"ViewerId":B},{"Weight":1,"Pack":{"Vertical":false,
+           "Slots":[{"Weight":1,"ViewerId":C},{"Weight":2,"Pack":{"Vertical":false,"Slots":[{"Weight":1,"ViewerId":D},
+           {"Weight":1}]}}]}}]}}])"},
+      {"collapse, the row's slots replace the holder in a pack of the row's orientation",
+       {1, 0},
+       R"([{"Weight":2,"ViewerId":A},{"Weight":1,"ViewerId":C},{"Weight":2,"Pack":{"Vertical":false,
+           "Slots":[{"Weight":1,"ViewerId":D},{"Weight":1}]}}])"},
+      {"collapse, a sub-pack moves up into a pack of the other orientation",
+       {1, 1, 0},
+       R"([{"Weight":2,"ViewerId":A},{"Weight":3,"Pack":{"Vertical":true,"Slots":[{"Weight":1,"ViewerId":B},
+           {"Weight":1,"Pack":{"Vertical":false,"Slots":[{"Weight":1,"ViewerId":D},{"Weight":1}]}}]}}])"},
+      {"collapse, a viewer moves up",
+       {1, 1, 1},
+       R"([{"Weight":2,"ViewerId":A},{"Weight":3,"Pack":{"Vertical":true,"Slots":[{"Weight":1,"ViewerId":B},
+           {"Weight":1,"ViewerId":C}]}}])"},
+   };
+   for (auto &cs : cases) {
+      auto wm = EmptyWM(&e);
+      auto layout = wm->NewLayout("Main");
+      layout->NewSlot(2)->SetViewer(e.fA);
+      auto column = layout->NewSlot(3)->MakePack(true);
+      column->GetSlot(0)->SetViewer(e.fB);
+      auto row = column->GetSlot(1)->MakePack(false);
+      row->GetSlot(0)->SetViewer(e.fC);
+      row->GetSlot(1)->SetWeight(2);
+      row->GetSlot(1)->MakePack(false)->GetSlot(0)->SetViewer(e.fD);
+      auto column_id = column->GetElementId();
+
+      REX::REveWindowSlot *slot = nullptr;
+      REX::REveWindowPack *pack = layout;
+      for (int i : cs.fPath) {
+         slot = pack->GetSlot(i);
+         pack = slot->GetPack();
+      }
+      {
+         // The stamps are streamed at the end of the cycle: an element stamped
+         // and then destroyed would be read after its deletion.
+         ChangeCycle cc;
+         wm->RemoveSlot(slot->GetElementId());
+      }
+      EXPECT_EQ(Desc(layout)["Slots"], WithIds(cs.fExpected, e)) << cs.fName;
+      if (cs.fPath.size() == 2) {
+         EXPECT_EQ(e.fEve->FindElementById(column_id), nullptr) << cs.fName;
+      }
+   }
+
+   // Refused: the last slot of a layout, not a slot.
+   auto wm = EmptyWM(&e);
+   auto layout = wm->NewLayout("Main");
+   auto only = layout->NewSlot();
+   wm->RemoveSlot(only->GetElementId());
+   wm->RemoveSlot(layout->GetElementId());
+   EXPECT_EQ(layout->GetSlot(0), only);
 }

@@ -124,6 +124,8 @@ public:
 
    REveWindowPack *NewLayout(const char *name);                            // MIR{}
    REveWindowPack *DuplicateLayout(unsigned int packId, const char *name); // MIR{}
+   void RemoveLayout(unsigned int packId);                                 // MIR{}
+   void RemoveSlot(unsigned int slotId);                                   // MIR{}
 
    void RemoveViewer(REveViewer *v);
    void AddViewCreator(const std::string &name, std::function<REveViewer *()> creator);

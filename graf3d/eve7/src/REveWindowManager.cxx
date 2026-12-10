@@ -613,6 +613,69 @@ REveWindowPack *REveWindowManager::DuplicateLayout(unsigned int packId, const ch
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Destroy the layout with element id `packId`.
+
+void REveWindowManager::RemoveLayout(unsigned int packId)
+{
+   if (EditRefused("REveWindowManager::RemoveLayout"))
+      return;
+   auto layout = dynamic_cast<REveWindowPack *>(gEve->FindElementById(packId));
+   if (!layout || layout->GetMother() != this) {
+      R__LOG_ERROR(REveLog()) << "REveWindowManager::RemoveLayout no layout with id " << packId;
+      return;
+   }
+   layout->Destroy();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Destroy the slot with element id `slotId` and its content; a viewer stays in
+/// the viewer list. A sub-pack left with one slot goes, and that slot's content
+/// moves up into the slot that held the sub-pack. When that content is a pack
+/// with the orientation of the holder's pack, its slots replace the holder,
+/// their weights scaled to the holder's weight. The last slot of a layout is
+/// not removed.
+
+void REveWindowManager::RemoveSlot(unsigned int slotId)
+{
+   if (EditRefused("REveWindowManager::RemoveSlot"))
+      return;
+   auto slot = dynamic_cast<REveWindowSlot *>(gEve->FindElementById(slotId));
+   auto pack = slot ? dynamic_cast<REveWindowPack *>(slot->GetMother()) : nullptr;
+   if (!pack || !IsInside(pack, this) || pack->NumChildren() < 2) {
+      R__LOG_ERROR(REveLog()) << "REveWindowManager::RemoveSlot no slot with id " << slotId
+                              << " in a layout, or the only slot of its pack";
+      return;
+   }
+   auto holder = dynamic_cast<REveWindowSlot *>(pack->GetMother());
+   if (!holder || pack->NumChildren() > 2) {
+      slot->Destroy();
+      return;
+   }
+   auto rest = static_cast<REveWindowSlot *>(pack->FirstChild() == slot ? pack->LastChild() : pack->FirstChild());
+   auto rp = rest->GetPack();
+   auto outer = dynamic_cast<REveWindowPack *>(holder->GetMother());
+   if (rp && outer && rp->fVertical == outer->fVertical) {
+      // The sub-pack's slots take the place of the holder, sharing its weight.
+      float sum = 0;
+      for (auto c : rp->RefChildren())
+         sum += static_cast<REveWindowSlot *>(c)->fWeight;
+      for (auto c : rp->RefChildren()) {
+         auto s = static_cast<REveWindowSlot *>(c);
+         outer->InsertElement(s->Copy(s->fWeight * holder->fWeight / sum), holder);
+      }
+      holder->Destroy();
+      return;
+   }
+   auto viewer = rest->fViewer;
+   auto sub = rp ? rp->Copy(rp->GetName()) : nullptr;
+   holder->DropContent(); // destroys the pack
+   holder->fViewer = viewer;
+   if (sub)
+      holder->AddElement(sub);
+   holder->ContentChanged();
+}
+
+////////////////////////////////////////////////////////////////////////////////
 /// Empty the slots that show viewer `v`. Called from the viewer's destructor.
 
 void REveWindowManager::RemoveViewer(REveViewer *v)
