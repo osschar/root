@@ -1,0 +1,54 @@
+# This workflow re-runs the failed jobs of a pull request's ROOT CI run on a
+# comment of the form:
+#   /rerun failed
+# It acts on comments from members of the root-project organisation, as
+# root-pr-backport.yml does, and from the GitHub logins listed in the
+# repository variable CI_RERUN_USERS, a JSON array such as ["login1", "login2"]
+# that maintainers edit in the repository settings.
+#
+# A re-run uses the privileges of the run it repeats, so it runs nothing that
+# the original run did not.
+
+name: Re-run failed CI jobs
+
+permissions:
+  contents: read
+
+on:
+  issue_comment:
+    types:
+      - created
+
+jobs:
+  rerun-failed:
+    name: Re-run failed CI jobs
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      github.repository == 'root-project/root' &&
+      startsWith(github.event.comment.body, '/rerun failed') &&
+      (github.event.comment.author_association == 'MEMBER' ||
+       contains(fromJSON(vars.CI_RERUN_USERS || '[]'), github.event.comment.user.login))
+    steps:
+      - name: Re-run the failed jobs of the latest ROOT CI run of the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          SHA=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
+          read -r RUN STATUS <<< "$(gh run list --repo "$GITHUB_REPOSITORY" --workflow root-ci.yml \
+                                    --commit "$SHA" --limit 1 --json databaseId,status \
+                                    --jq '.[0] | "\(.databaseId) \(.status)"')"
+          if [[ -z "$RUN" || "$RUN" == "null" ]]; then
+            echo "No ROOT CI run for the head of PR $PR ($SHA)."
+            exit 1
+          fi
+          if [[ "$STATUS" != "completed" ]]; then
+            echo "ROOT CI run $RUN of PR $PR is $STATUS; its failed jobs can be re-run once it completes."
+            exit 1
+          fi
+          gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"
+          echo "Re-running the failed jobs of ROOT CI run $RUN of PR $PR."
